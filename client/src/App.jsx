@@ -182,6 +182,20 @@ export default function App() {
     setNotifications(await request("/api/complaints/notifications"));
   }, []);
 
+  async function refreshAfterSubmission() {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        await Promise.all([loadComplaints(), loadNotifications()]);
+        return;
+      } catch (refreshError) {
+        if (attempt === 1) {
+          setError(`Report submitted, but the dashboard could not refresh: ${refreshError.message}`);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+    }
+  }
+
   useEffect(() => {
     function handleSessionExpired() {
       const hadSession = localStorage.getItem(sessionMarkerKey) === "true";
@@ -392,11 +406,7 @@ export default function App() {
         console.error("Could not clear the saved report draft.", storageError);
       }
       setNotice(`Report ${created.report_code || created.id} submitted successfully.`);
-      try {
-        await Promise.all([loadComplaints(), loadNotifications()]);
-      } catch (refreshError) {
-        setError(`Report submitted, but the dashboard could not refresh: ${refreshError.message}`);
-      }
+      void refreshAfterSubmission();
     } catch (submitError) {
       setWakingServer(false);
       setError(submitError.status === 401 ? "Your session expired. Please sign in again." : submitError.message);

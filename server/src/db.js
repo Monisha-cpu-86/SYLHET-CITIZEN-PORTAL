@@ -31,6 +31,11 @@ const db = mysql.createPool({
     : {}),
   waitForConnections: true,
   connectionLimit: 10,
+  maxIdle: 5,
+  idleTimeout: 60_000,
+  enableKeepAlive: true,
+  keepAliveInitialDelay: 0,
+  connectTimeout: 10_000,
   queueLimit: 0,
   timezone: 'Z',
 });
@@ -351,7 +356,7 @@ export async function initializeDatabase() {
     await seedHistoryIfMissing(complaint.id, complaint.user_id, complaint.status, complaint.created_at);
   }
 
-  console.log('MariaDB schema is ready.');
+  console.log('MySQL-compatible schema is ready.');
 }
 
 export default db;

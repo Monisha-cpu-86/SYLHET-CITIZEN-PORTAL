@@ -135,8 +135,12 @@ router.get('/reports/export.csv', async (req, res, next) => {
 
 router.get('/reports', async (req, res, next) => {
   try {
-    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
     const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 25));
+    const requestedPage = Number.parseInt(req.query.page, 10);
+    const page = Math.min(
+      Math.floor(Number.MAX_SAFE_INTEGER / limit),
+      Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1,
+    );
     const offset = (page - 1) * limit;
     const { sql, params } = buildReportFilters(req.query);
     const allowedSortColumns = {
@@ -156,8 +160,8 @@ router.get('/reports', async (req, res, next) => {
         (c.due_at < NOW(3) AND c.status NOT IN ('resolved', 'confirmed_resolved', 'rejected')) AS is_overdue
        FROM complaints c JOIN users u ON u.id = c.user_id
        LEFT JOIN users staff ON staff.id = c.assigned_to
-       WHERE ${sql} ORDER BY ${sort} ${direction} LIMIT ? OFFSET ?`,
-      [...params, limit, offset],
+       WHERE ${sql} ORDER BY ${sort} ${direction} LIMIT ${limit} OFFSET ${offset}`,
+      params,
     );
     const [countRows] = await db.execute(
       `SELECT COUNT(*) AS total FROM complaints c JOIN users u ON u.id = c.user_id WHERE ${sql}`,
@@ -451,8 +455,8 @@ router.get('/audit-log', async (req, res, next) => {
       `SELECT a.id, a.complaint_id, c.report_code, a.action, a.details, a.created_at, u.name AS actor_name
        FROM audit_log a LEFT JOIN users u ON u.id = a.actor_id
        LEFT JOIN complaints c ON c.id = a.complaint_id
-       ORDER BY a.created_at DESC, a.id DESC LIMIT ?`,
-      [limit],
+       ORDER BY a.created_at DESC, a.id DESC LIMIT ${limit}`,
+      [],
     );
     res.json(rows);
   } catch (error) {

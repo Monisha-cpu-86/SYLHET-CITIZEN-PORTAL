@@ -38,7 +38,7 @@ if (!IS_DEVELOPMENT && (!process.env.ADMIN_EMAIL || !process.env.ADMIN_PASSWORD)
   throw new Error('ADMIN_EMAIL and ADMIN_PASSWORD must be set to provision the production administrator.');
 }
 if (!IS_DEVELOPMENT && !process.env.MYSQL_HOST?.trim()) {
-  throw new Error('MYSQL_HOST is required in production. Set it to the Aiven hostname, not a local address.');
+  throw new Error('MYSQL_HOST is required in production. Set it to the remote database hostname, not a local address.');
 }
 if (!IS_DEVELOPMENT && ['localhost', '127.0.0.1', '::1'].includes(DB_HOST.trim().toLowerCase())) {
   throw new Error(`MYSQL_HOST must be a remote database hostname in production; received "${DB_HOST}".`);

@@ -229,14 +229,18 @@ router.get('/photos/:photoId', async (req, res, next) => {
 
 router.get('/', async (req, res, next) => {
   try {
-    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
     const limit = Math.min(50, Math.max(1, Number.parseInt(req.query.limit, 10) || 50));
+    const requestedPage = Number.parseInt(req.query.page, 10);
+    const page = Math.min(
+      Math.floor(Number.MAX_SAFE_INTEGER / limit),
+      Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1,
+    );
     const offset = (page - 1) * limit;
     const [rows] = await db.execute(
       `SELECT c.*, COALESCE(c.report_code, CONCAT('SCC-', YEAR(c.created_at), '-', LPAD(c.id, 6, '0'))) AS report_code
        FROM complaints c WHERE c.user_id = ? AND c.deleted_at IS NULL
-       ORDER BY c.created_at DESC LIMIT ? OFFSET ?`,
-      [req.user.id, limit, offset],
+       ORDER BY c.created_at DESC LIMIT ${limit} OFFSET ${offset}`,
+      [req.user.id],
     );
     const [countRows] = await db.execute(
       'SELECT COUNT(*) AS total FROM complaints WHERE user_id = ? AND deleted_at IS NULL',

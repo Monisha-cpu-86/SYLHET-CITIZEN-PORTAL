@@ -1,4 +1,4 @@
-import { IS_DEVELOPMENT } from '../config/env.js';
+import { randomUUID } from 'crypto';
 
 const databaseUnavailableCodes = new Set([
   'ECONNREFUSED',
@@ -12,21 +12,31 @@ const databaseUnavailableCodes = new Set([
 ]);
 
 export default function errorHandler(err, req, res, next) {
-  console.error(err);
-  if (err.name === 'MulterError') {
+  if (res.headersSent) return next(err);
+  const requestId = req.id || randomUUID();
+  const isMulterError = err.name === 'MulterError';
+  const databaseUnavailable = databaseUnavailableCodes.has(err.code);
+  const status = isMulterError ? 400 : err.status || (databaseUnavailable ? 503 : 500);
+  console.error(JSON.stringify({
+    event: 'api.error',
+    requestId,
+    method: req.method,
+    path: req.originalUrl,
+    status,
+    stack: err.stack || String(err),
+  }));
+  if (isMulterError) {
     const message = err.code === 'LIMIT_FILE_SIZE'
       ? 'Each image must be 5 MB or smaller.'
       : err.code === 'LIMIT_FILE_COUNT'
         ? 'Upload no more than 3 images.'
         : 'The uploaded files could not be accepted.';
-    return res.status(400).json({ message });
+    return res.status(400).json({ message, requestId });
   }
-  const databaseUnavailable = databaseUnavailableCodes.has(err.code);
-  const status = err.status || (databaseUnavailable ? 503 : 500);
   const message = databaseUnavailable
-    ? 'MySQL is unavailable. Check that the database server is running and server/.env has the correct DB_HOST, DB_PORT, DB_NAME, DB_USER, and DB_PASSWORD.'
-    : status >= 500 && !IS_DEVELOPMENT
+    ? 'The database is temporarily unavailable.'
+    : status >= 500
       ? 'Internal Server Error'
       : err.message || 'Internal Server Error';
-  res.status(status).json({ message });
+  res.status(status).json({ message, requestId });
 }

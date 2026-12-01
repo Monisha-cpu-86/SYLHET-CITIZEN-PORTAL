@@ -38,7 +38,7 @@ function jsonResponse(body, status = 200) {
   });
 }
 
-function mockAuthenticatedApi({ submitResponse = report, onSubmit } = {}) {
+function mockAuthenticatedApi({ submitResponse = report, onSubmit, onList } = {}) {
   let reports = [];
   globalThis.fetch = vi.fn(async (path, options = {}) => {
     const url = String(path);
@@ -50,7 +50,10 @@ function mockAuthenticatedApi({ submitResponse = report, onSubmit } = {}) {
       reports = [submitResponse];
       return jsonResponse(submitResponse);
     }
-    if (url === '/api/complaints') return jsonResponse({ items: reports });
+    if (url === '/api/complaints') {
+      const response = await onList?.();
+      return response || jsonResponse({ items: reports });
+    }
     return jsonResponse({ message: 'Unexpected request' }, 404);
   });
   return globalThis.fetch;
@@ -108,6 +111,28 @@ describe('citizen report submission', () => {
     expect(localStorage.getItem('civicpulse-report-draft')).toBeNull();
     expect(screen.getByRole('button', { name: /Submit report/ })).toBeEnabled();
     expect(globalThis.fetch.mock.calls.filter(([url, options]) => url === '/api/complaints' && options?.method !== 'POST')).toHaveLength(2);
+  });
+
+  it('retries dashboard refresh once without replacing the successful submission notice', async () => {
+    let refreshStarted = false;
+    mockAuthenticatedApi({
+      onSubmit: () => { refreshStarted = true; },
+      onList: () => {
+        if (!refreshStarted) return undefined;
+        refreshStarted = false;
+        return jsonResponse({ message: 'Temporary read failure.' }, 500);
+      },
+    });
+    const user = await renderDashboard();
+    await fillValidReport(user);
+    await user.click(screen.getByRole('button', { name: /Submit report/ }));
+
+    expect(await screen.findByRole('status')).toHaveTextContent('SCC-2026-000041 submitted successfully.');
+    expect(await screen.findByText('SCC-2026-000041')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(globalThis.fetch.mock.calls.filter(([url, options]) => url === '/api/complaints' && options?.method !== 'POST')).toHaveLength(3);
+    });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('shows server errors and re-enables Submit', async () => {

@@ -1,4 +1,5 @@
 import express from 'express';
+import { randomUUID } from 'crypto';
 import session from 'express-session';
 import helmet from 'helmet';
 import cors from 'cors';
@@ -17,6 +18,12 @@ const app = express();
 app.set('etag', false);
 app.set('trust proxy', 1);
 app.locals.databaseReady = false;
+
+app.use((req, res, next) => {
+  req.id = randomUUID();
+  res.set('X-Request-Id', req.id);
+  next();
+});
 
 // Basic security middlewares
 app.use(helmet());

@@ -226,7 +226,10 @@ async function mockExecute(sql, params = []) {
     return executeResult(complaint ? [{ ...complaint }] : []);
   }
   if (query.startsWith('SELECT c.*, COALESCE(c.report_code') && query.includes('WHERE c.user_id = ?')) {
-    const [userId, limit, offset] = params.map(Number);
+    const pagination = query.match(/LIMIT (\d+) OFFSET (\d+)$/);
+    const userId = Number(params[0]);
+    const limit = Number(pagination?.[1]);
+    const offset = Number(pagination?.[2]);
     const rows = complaints.filter((entry) => entry.user_id === userId && !entry.deleted_at)
       .sort((left, right) => right.created_at - left.created_at)
       .slice(offset, offset + limit);
@@ -236,6 +239,9 @@ async function mockExecute(sql, params = []) {
     return executeResult([{ total: complaints.filter((entry) => entry.user_id === Number(params[0]) && !entry.deleted_at).length }]);
   }
   if (query.startsWith('SELECT c.id, c.report_code, c.user_id, u.name AS citizen_name')) {
+    const pagination = query.match(/LIMIT (\d+) OFFSET (\d+)$/);
+    const limit = Number(pagination?.[1]);
+    const offset = Number(pagination?.[2]);
     return executeResult(complaints.filter((entry) => !entry.deleted_at).map((entry) => {
       const citizen = users.find((user) => user.id === entry.user_id);
       return {
@@ -244,7 +250,7 @@ async function mockExecute(sql, params = []) {
         citizen_email: citizen.email,
         is_overdue: 0,
       };
-    }).slice(0, Number(params[params.length - 2])));
+    }).slice(offset, offset + limit));
   }
   if (query.startsWith('SELECT COUNT(*) AS total FROM complaints c JOIN users u')) {
     return executeResult([{ total: complaints.filter((entry) => !entry.deleted_at).length }]);
@@ -324,6 +330,19 @@ test('API integration: login, report visibility, ownership, and public status re
     };
   }
 
+  const originalQuery = db.query;
+  try {
+    db.query = async (sql) => {
+      assert.equal(sql, 'SELECT 1');
+      return [[{ 1: 1 }], []];
+    };
+    const healthy = await request('/api/health');
+    assert.equal(healthy.response.status, 200);
+    assert.deepEqual(healthy.body, { status: 'ok', database: 'mysql' });
+  } finally {
+    db.query = originalQuery;
+  }
+
   assert.equal(app.get('trust proxy'), 1);
   const unauthenticated = await request('/api/complaints');
   assert.equal(unauthenticated.response.status, 401);
@@ -359,6 +378,23 @@ test('API integration: login, report visibility, ownership, and public status re
     body: { email: citizens[0].email, password: 'incorrect' },
   });
   assert.equal(invalidLogin.response.status, 401);
+
+  const originalExecuteForErrorTest = db.execute;
+  try {
+    db.execute = async () => {
+      throw new Error('test-only internal detail');
+    };
+    const internalError = await request('/api/complaints', {
+      cookie: citizenSessions.get(citizens[0].id),
+    });
+    assert.equal(internalError.response.status, 500);
+    assert.equal(internalError.body.message, 'Internal Server Error');
+    assert.match(internalError.body.requestId, /^[0-9a-f-]{36}$/i);
+    assert.equal(internalError.response.headers.get('x-request-id'), internalError.body.requestId);
+    assert.equal(internalError.body.stack, undefined);
+  } finally {
+    db.execute = originalExecuteForErrorTest;
+  }
 
   const missingLocation = await request('/api/complaints', {
     method: 'POST',
