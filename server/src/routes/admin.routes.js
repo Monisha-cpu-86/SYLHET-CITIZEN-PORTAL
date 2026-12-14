@@ -676,13 +676,20 @@ router.patch('/staff/:id', requireRoles('super_admin'), async (req, res, next) =
   try {
     if ('password' in req.body) updates.password_hash = await bcrypt.hash(req.body.password, 12);
     const [existing] = await db.execute(
-      `SELECT id FROM users WHERE id = ? AND role IN ('scc_officer', 'viewer') AND deleted_at IS NULL`,
+      `SELECT id, role FROM users
+       WHERE id = ? AND role IN ('super_admin', 'scc_officer', 'viewer') AND deleted_at IS NULL`,
       [req.params.id],
     );
-    if (existing.length === 0) return res.status(404).json({ message: 'Editable staff account not found.' });
+    if (existing.length === 0) return res.status(404).json({ message: 'Active staff account not found.' });
+    if (existing[0].role === 'super_admin' && Object.keys(updates).some((field) => field !== 'department')) {
+      return res.status(403).json({ message: 'Only the department can be changed for a super-admin account.' });
+    }
+    const roleCondition = existing[0].role === 'super_admin'
+      ? "role = 'super_admin'"
+      : "role IN ('scc_officer', 'viewer')";
     await db.execute(
       `UPDATE users SET ${Object.keys(updates).map((field) => `\`${field}\` = ?`).join(', ')}
-       WHERE id = ? AND role IN ('scc_officer', 'viewer') AND deleted_at IS NULL`,
+       WHERE id = ? AND ${roleCondition} AND deleted_at IS NULL`,
       [...Object.values(updates), req.params.id],
     );
     await db.execute(
@@ -697,6 +704,29 @@ router.patch('/staff/:id', requireRoles('super_admin'), async (req, res, next) =
     res.json(rows[0]);
   } catch (error) {
     if (error.code === 'ER_DUP_ENTRY') return res.status(409).json({ message: 'An account with this email already exists.' });
+    next(error);
+  }
+});
+
+router.post('/staff/:id/reset-password', requireRoles('super_admin'), async (req, res, next) => {
+  const { password } = req.body || {};
+  if (typeof password !== 'string' || password.length < 12 || password.length > 128) {
+    return res.status(400).json({ message: 'Staff passwords must be between 12 and 128 characters.' });
+  }
+  try {
+    const passwordHash = await bcrypt.hash(password, 12);
+    const [result] = await db.execute(
+      `UPDATE users SET password_hash = ?
+       WHERE id = ? AND role IN ('super_admin', 'scc_officer', 'viewer') AND deleted_at IS NULL`,
+      [passwordHash, req.params.id],
+    );
+    if (result.affectedRows === 0) return res.status(404).json({ message: 'Active staff account not found.' });
+    await db.execute(
+      'INSERT INTO audit_log (actor_id, action, details, created_at) VALUES (?, ?, ?, NOW(3))',
+      [req.user.id, 'staff.password_reset', JSON.stringify({ userId: Number(req.params.id) })],
+    );
+    res.json({ message: 'Staff password reset.' });
+  } catch (error) {
     next(error);
   }
 });

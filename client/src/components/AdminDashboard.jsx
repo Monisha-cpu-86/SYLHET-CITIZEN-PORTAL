@@ -60,8 +60,8 @@ export default function AdminDashboard({ user, onLogout }) {
   const [filters, setFilters] = useState({ status: "", ward: "", priority: "", search: "" });
   const [draft, setDraft] = useState({});
   const [staffForm, setStaffForm] = useState({ name: "", email: "", password: "", role: "scc_officer", department: SCC_DEPARTMENTS[0] });
-  const [staffEditingId, setStaffEditingId] = useState(null);
-  const [staffDraft, setStaffDraft] = useState({});
+  const [resettingStaffId, setResettingStaffId] = useState(null);
+  const [staffPassword, setStaffPassword] = useState("");
   const [showCreateReport, setShowCreateReport] = useState(false);
   const [reportForm, setReportForm] = useState({
     user_id: "",
@@ -204,19 +204,35 @@ export default function AdminDashboard({ user, onLogout }) {
     }
   }
 
-  async function saveStaff(event) {
+  async function updateStaff(member, changes) {
+    setBusy(true);
+    setError("");
+    try {
+      const updated = await adminRequest(`/api/admin/staff/${member.id}`, {
+        method: "PATCH",
+        body: JSON.stringify(changes),
+      });
+      setStaff((current) => current.map((item) => item.id === updated.id ? updated : item));
+      setMessage("Staff account updated.");
+    } catch (staffError) {
+      setError(staffError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function resetStaffPassword(event, staffId) {
     event.preventDefault();
     setBusy(true);
     setError("");
     try {
-      await adminRequest(`/api/admin/staff/${staffEditingId}`, {
-        method: "PATCH",
-        body: JSON.stringify(staffDraft),
+      await adminRequest(`/api/admin/staff/${staffId}/reset-password`, {
+        method: "POST",
+        body: JSON.stringify({ password: staffPassword }),
       });
-      setStaff(await adminRequest("/api/admin/staff"));
-      setStaffEditingId(null);
-      setStaffDraft({});
-      setMessage("Staff account updated.");
+      setResettingStaffId(null);
+      setStaffPassword("");
+      setMessage("Staff password reset.");
     } catch (staffError) {
       setError(staffError.message);
     } finally {
@@ -399,24 +415,62 @@ export default function AdminDashboard({ user, onLogout }) {
             <div className="admin-section-heading"><div><span className="eyebrow">ACCESS CONTROL</span><h2>SCC staff</h2></div></div>
             <ul className="staff-list">{staff.map((member) => (
               <li key={member.id}>
-                <span><b>{member.name}</b><small>{member.email} · {member.department || "All departments"}</small></span>
+                <span className="staff-identity"><b>{member.name}</b><small>{member.email}</small></span>
                 <span className="staff-role">{member.role.replaceAll("_", " ")}</span>
-                <button className="button button-quiet" type="button" onClick={() => {
-                  setStaffEditingId(member.id);
-                  setStaffDraft({ name: member.name, email: member.email, role: member.role, department: member.department || "", password: "" });
-                }}>Edit</button>
-                <button className="button button-quiet" type="button" disabled={busy} onClick={() => deleteStaff(member)}>Deactivate</button>
+                <select
+                  aria-label={`Role for ${member.name}`}
+                  value={member.role}
+                  disabled={busy || member.role === "super_admin"}
+                  onChange={(event) => updateStaff(member, { role: event.target.value })}
+                >
+                  {member.role === "super_admin"
+                    ? <option value="super_admin">Super admin</option>
+                    : <><option value="scc_officer">SCC officer</option><option value="viewer">Viewer</option></>}
+                </select>
+                <select
+                  aria-label={`Department for ${member.name}`}
+                  value={member.department || ""}
+                  disabled={busy}
+                  onChange={(event) => updateStaff(member, { department: event.target.value })}
+                >
+                  <option value="">All departments</option>
+                  {SCC_DEPARTMENTS.map((department) => <option key={department}>{department}</option>)}
+                </select>
+                <button
+                  className="button button-quiet"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setResettingStaffId(resettingStaffId === member.id ? null : member.id);
+                    setStaffPassword("");
+                  }}
+                >Reset password</button>
+                <button
+                  className="button button-quiet"
+                  type="button"
+                  disabled={busy || member.role === "super_admin"}
+                  onClick={() => deleteStaff(member)}
+                >Deactivate</button>
+                {resettingStaffId === member.id && (
+                  <form className="staff-password-form" onSubmit={(event) => resetStaffPassword(event, member.id)}>
+                    <label className="sr-only" htmlFor={`staff-password-${member.id}`}>New password for {member.name}</label>
+                    <input
+                      id={`staff-password-${member.id}`}
+                      required
+                      type="password"
+                      minLength="12"
+                      maxLength="128"
+                      autoComplete="new-password"
+                      placeholder="New password (12+ characters)"
+                      value={staffPassword}
+                      onChange={(event) => setStaffPassword(event.target.value)}
+                    />
+                    <button className="button button-primary" type="submit" disabled={busy}>Save password</button>
+                    <button className="button button-quiet" type="button" disabled={busy} onClick={() => setResettingStaffId(null)}>Cancel</button>
+                  </form>
+                )}
               </li>
             ))}</ul>
-            {staffEditingId !== null && <form className="staff-create-form" onSubmit={saveStaff}>
-              <input required maxLength="120" aria-label="Edit staff name" value={staffDraft.name} onChange={(event) => setStaffDraft({ ...staffDraft, name: event.target.value })} />
-              <input required type="email" aria-label="Edit staff email" value={staffDraft.email} onChange={(event) => setStaffDraft({ ...staffDraft, email: event.target.value })} />
-              <input type="password" minLength="12" maxLength="128" aria-label="New staff password" placeholder="Leave blank to keep current password" value={staffDraft.password} onChange={(event) => setStaffDraft({ ...staffDraft, password: event.target.value })} />
-              <select aria-label="Edit staff role" value={staffDraft.role} onChange={(event) => setStaffDraft({ ...staffDraft, role: event.target.value })}><option value="scc_officer">SCC officer</option><option value="viewer">Viewer</option></select>
-              <select aria-label="Edit staff department" value={staffDraft.department} onChange={(event) => setStaffDraft({ ...staffDraft, department: event.target.value })}><option value="">All departments</option>{SCC_DEPARTMENTS.map((department) => <option key={department}>{department}</option>)}</select>
-              <button className="button button-primary" disabled={busy}>Save staff changes</button>
-              <button className="button button-quiet" type="button" onClick={() => setStaffEditingId(null)}>Cancel</button>
-            </form>}
             <form className="staff-create-form" onSubmit={createStaff}>
               <input required maxLength="120" placeholder="Staff name" aria-label="Staff name" value={staffForm.name} onChange={(event) => setStaffForm({ ...staffForm, name: event.target.value })} />
               <input required type="email" placeholder="Staff email" aria-label="Staff email" value={staffForm.email} onChange={(event) => setStaffForm({ ...staffForm, email: event.target.value })} />

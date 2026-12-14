@@ -210,6 +210,33 @@ async function mockExecute(sql, params = []) {
     const user = users.find((entry) => entry.id === Number(params[0]));
     return executeResult(user ? [userSafe(user)] : []);
   }
+  if (query.startsWith('SELECT id, role FROM users WHERE id = ?')) {
+    const user = users.find((entry) => entry.id === Number(params[0])
+      && ['super_admin', 'scc_officer', 'viewer'].includes(entry.role) && !entry.deleted_at);
+    return executeResult(user ? [{ id: user.id, role: user.role }] : []);
+  }
+  if (query.startsWith('UPDATE users SET password_hash = ?')) {
+    const user = users.find((entry) => entry.id === Number(params[1])
+      && ['super_admin', 'scc_officer', 'viewer'].includes(entry.role) && !entry.deleted_at);
+    if (user) user.password_hash = params[0];
+    return executeResult([], { affectedRows: user ? 1 : 0 });
+  }
+  if (query.startsWith('UPDATE users SET `department` = ?')) {
+    const user = users.find((entry) => entry.id === Number(params[1]) && entry.role === 'super_admin' && !entry.deleted_at);
+    if (user) user.department = params[0];
+    return executeResult([], { affectedRows: user ? 1 : 0 });
+  }
+  if (query.startsWith('SELECT id, name, email, role, department, created_at FROM users WHERE id = ?')) {
+    const user = users.find((entry) => entry.id === Number(params[0]) && !entry.deleted_at);
+    return executeResult(user ? [{
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+      department: user.department,
+      created_at: user.created_at || null,
+    }] : []);
+  }
   if (query.startsWith('SELECT id FROM complaints WHERE user_id = ? AND idempotency_key = ?')) {
     const complaint = complaints.find((entry) => entry.user_id === Number(params[0]) && entry.idempotency_key === params[1]);
     return executeResult(complaint ? [{ id: complaint.id }] : []);
@@ -366,6 +393,9 @@ async function mockExecute(sql, params = []) {
     const complaint = complaints.find((entry) => entry.id === Number(params[0]));
     return executeResult(complaint ? [{ ...complaint }] : []);
   }
+  if (query.startsWith('INSERT INTO audit_log')) {
+    return executeResult([], { insertId: 1 });
+  }
   throw new Error(`Unexpected query: ${query}`);
 }
 
@@ -478,6 +508,26 @@ test('API integration: login, report visibility, ownership, and public status re
   });
   assert.equal(adminLogin.response.status, 200);
   assert.deepEqual(adminLogin.body, userSafe(admin));
+  const superAdminDepartment = await request(`/api/admin/staff/${admin.id}`, {
+    cookie: adminLogin.cookie,
+    method: 'PATCH',
+    body: { department: 'Water & drainage' },
+  });
+  assert.equal(superAdminDepartment.response.status, 200);
+  assert.equal(superAdminDepartment.body.department, 'Water & drainage');
+  const protectedSuperAdminRole = await request(`/api/admin/staff/${admin.id}`, {
+    cookie: adminLogin.cookie,
+    method: 'PATCH',
+    body: { role: 'viewer' },
+  });
+  assert.equal(protectedSuperAdminRole.response.status, 403);
+  const resetPassword = await request(`/api/admin/staff/${admin.id}/reset-password`, {
+    cookie: adminLogin.cookie,
+    method: 'POST',
+    body: { password: 'UpdatedAdminPass2026!' },
+  });
+  assert.equal(resetPassword.response.status, 200);
+  assert.equal(await bcrypt.compare('UpdatedAdminPass2026!', users.find((entry) => entry.id === admin.id).password_hash), true);
   const invalidLogin = await request('/api/auth/login', {
     method: 'POST',
     body: { email: citizens[0].email, password: 'incorrect' },

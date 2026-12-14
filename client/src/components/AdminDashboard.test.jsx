@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import AdminDashboard from './AdminDashboard.jsx';
@@ -34,6 +34,10 @@ function jsonResponse(body) {
 function mockAdminApi() {
   let report = { ...initialReport };
   let createdReport;
+  let staffMembers = [
+    { id: 9, name: 'SCC Officer', email: 'officer@scc.local', role: 'scc_officer', department: 'Roads' },
+    { id: 4, name: 'SCC Super Admin', email: 'admin@scc.local', role: 'super_admin', department: null },
+  ];
   globalThis.fetch = vi.fn(async (path, options = {}) => {
     const url = String(path);
     if (url === '/api/assistant/chat') {
@@ -44,7 +48,19 @@ function mockAdminApi() {
     }
     if (url.startsWith('/api/admin/reports?')) return jsonResponse({ items: report ? [report] : [], total: report ? 1 : 0 });
     if (url === '/api/admin/audit-log?limit=12' || url === '/api/admin/duplicate-candidates') return jsonResponse([]);
-    if (url === '/api/admin/staff') return jsonResponse([{ id: 9, name: 'SCC Officer', role: 'scc_officer' }]);
+    if (url === '/api/admin/staff') return jsonResponse(staffMembers);
+    if (url === '/api/admin/staff/9/reset-password' && options.method === 'POST') return jsonResponse({ message: 'Staff password reset.' });
+    if (url.startsWith('/api/admin/staff/') && options.method === 'PATCH') {
+      const staffId = Number(url.split('/').pop());
+      const updates = JSON.parse(options.body);
+      staffMembers = staffMembers.map((member) => member.id === staffId ? { ...member, ...updates } : member);
+      return jsonResponse(staffMembers.find((member) => member.id === staffId));
+    }
+    if (url.startsWith('/api/admin/staff/') && options.method === 'DELETE') {
+      const staffId = Number(url.split('/').pop());
+      staffMembers = staffMembers.filter((member) => member.id !== staffId);
+      return jsonResponse({ message: 'Staff account deactivated.' });
+    }
     if (url === '/api/admin/citizens') return jsonResponse([{ id: 3, name: 'Ayesha Rahman', email: 'ayesha@example.com' }]);
     if (url === '/api/admin/reports' && options.method === 'POST') {
       createdReport = JSON.parse(options.body);
@@ -175,6 +191,40 @@ describe('admin report management', () => {
     expect(globalThis.fetch).toHaveBeenCalledWith(`/api/admin/reports/${initialReport.id}`, expect.objectContaining({
       method: 'DELETE',
     }));
+    expect(confirm).toHaveBeenCalledOnce();
+    confirm.mockRestore();
+  });
+
+  it('manages staff inline and protects the super-admin role from deactivation', async () => {
+    const user = userEvent.setup();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(<AdminDashboard user={{ name: 'SCC Admin', role: 'super_admin' }} onLogout={vi.fn()} />);
+
+    await screen.findByText('SCC Officer');
+    const superAdminRow = screen.getByText('SCC Super Admin').closest('li');
+    expect(within(superAdminRow).getByRole('combobox', { name: 'Role for SCC Super Admin' })).toBeDisabled();
+    expect(within(superAdminRow).getByRole('button', { name: 'Deactivate' })).toBeDisabled();
+
+    await user.selectOptions(screen.getByLabelText('Role for SCC Officer'), 'viewer');
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledWith('/api/admin/staff/9', expect.objectContaining({
+      method: 'PATCH',
+      body: JSON.stringify({ role: 'viewer' }),
+    })));
+    await user.selectOptions(screen.getByLabelText('Department for SCC Officer'), 'Water & drainage');
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledWith('/api/admin/staff/9', expect.objectContaining({
+      method: 'PATCH',
+      body: JSON.stringify({ department: 'Water & drainage' }),
+    })));
+
+    await user.click(screen.getAllByRole('button', { name: 'Reset password' })[0]);
+    await user.type(screen.getByLabelText('New password for SCC Officer'), 'CivicPulse2026!');
+    await user.click(screen.getByRole('button', { name: 'Save password' }));
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledWith('/api/admin/staff/9/reset-password', expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ password: 'CivicPulse2026!' }),
+    })));
+
+    await user.click(within(screen.getByText('SCC Officer').closest('li')).getByRole('button', { name: 'Deactivate' }));
     expect(confirm).toHaveBeenCalledOnce();
     confirm.mockRestore();
   });
