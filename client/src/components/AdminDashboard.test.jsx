@@ -36,10 +36,13 @@ function mockAdminApi() {
   let createdReport;
   globalThis.fetch = vi.fn(async (path, options = {}) => {
     const url = String(path);
+    if (url === '/api/assistant/chat') {
+      return jsonResponse({ reply: 'The live SCC database currently shows 1 report.' });
+    }
     if (url === '/api/admin/overview') {
       return jsonResponse({ total: 1, newToday: 1, newReports: 1, inProgress: 0, resolved: 0, overdue: 0, byCategory: [], dailyTrend: [], byWard: [] });
     }
-    if (url.startsWith('/api/admin/reports?')) return jsonResponse({ items: [report], total: 1 });
+    if (url.startsWith('/api/admin/reports?')) return jsonResponse({ items: report ? [report] : [], total: report ? 1 : 0 });
     if (url === '/api/admin/audit-log?limit=12' || url === '/api/admin/duplicate-candidates') return jsonResponse([]);
     if (url === '/api/admin/staff') return jsonResponse([{ id: 9, name: 'SCC Officer', role: 'scc_officer' }]);
     if (url === '/api/admin/citizens') return jsonResponse([{ id: 3, name: 'Ayesha Rahman', email: 'ayesha@example.com' }]);
@@ -50,6 +53,10 @@ function mockAdminApi() {
     if (url === `/api/admin/reports/${report.id}` && options.method === 'PATCH') {
       report = { ...report, ...JSON.parse(options.body) };
       return jsonResponse(report);
+    }
+    if (url === `/api/admin/reports/${report.id}` && options.method === 'DELETE') {
+      report = null;
+      return jsonResponse({ message: 'Report archived.' });
     }
     if (url === `/api/admin/reports/${report.id}`) return jsonResponse(report);
     return jsonResponse({ message: `Unexpected request: ${url}` });
@@ -139,5 +146,36 @@ describe('admin report management', () => {
       description: 'A pothole needs repair by the school.',
     }));
     expect(await screen.findByRole('status')).toHaveTextContent('Report created.');
+  });
+
+  it('lets SCC staff ask Civic Pulse AI about live organization-wide reports', async () => {
+    const user = userEvent.setup();
+    render(<AdminDashboard user={{ name: 'SCC Officer', role: 'scc_officer' }} onLogout={vi.fn()} />);
+    await user.click(await screen.findByRole('button', { name: 'Ask Civic Pulse AI' }));
+    expect(screen.getByText(/current SCC report totals, statuses, categories, and wards/)).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('Ask Civic Pulse AI'), 'How many reports are in the database?');
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+
+    expect(await screen.findByText('The live SCC database currently shows 1 report.')).toBeInTheDocument();
+    expect(globalThis.fetch).toHaveBeenCalledWith('/api/assistant/chat', expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ message: 'How many reports are in the database?' }),
+    }));
+  });
+
+  it('allows the super admin to archive a report from its detail view', async () => {
+    const user = userEvent.setup();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(<AdminDashboard user={{ name: 'SCC Admin', role: 'super_admin' }} onLogout={vi.fn()} />);
+    await openReport(user);
+    await user.click(screen.getByRole('button', { name: 'Archive report' }));
+
+    expect(await screen.findByRole('status')).toHaveTextContent(`${initialReport.report_code} archived.`);
+    expect(globalThis.fetch).toHaveBeenCalledWith(`/api/admin/reports/${initialReport.id}`, expect.objectContaining({
+      method: 'DELETE',
+    }));
+    expect(confirm).toHaveBeenCalledOnce();
+    confirm.mockRestore();
   });
 });

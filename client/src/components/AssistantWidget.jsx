@@ -1,13 +1,16 @@
 import { useState } from "react";
 import "./assistant.css";
 
-export default function AssistantWidget() {
+export default function AssistantWidget({ audience = "citizen" }) {
+  const isAdmin = audience === "admin";
   const [open, setOpen] = useState(false);
   const [question, setQuestion] = useState("");
   const [messages, setMessages] = useState([
     {
       role: "assistant",
-      text: "Hi, I’m Civic Pulse AI, created by Monishar Kar Tithi and her engineering team. I can help you use CivicPulse Sylhet or find live information about reports available to your account.",
+      text: isAdmin
+        ? "Hi, I’m Civic Pulse AI, created by Monishar Kar Tithi and her engineering team. I can help you explore current SCC report totals, statuses, categories, and wards from the live database."
+        : "Hi, I’m Civic Pulse AI, created by Monishar Kar Tithi and her engineering team. I can help you use CivicPulse Sylhet or find live information about reports available to your account.",
     },
   ]);
   const [busy, setBusy] = useState(false);
@@ -83,7 +86,7 @@ export default function AssistantWidget() {
       {open && (
         <section className="assistant-panel" aria-label="Civic Pulse AI chat">
           <header className="assistant-header">
-            <div><strong>Civic Pulse AI</strong><small>Grounded in your live report data</small></div>
+            <div><strong>Civic Pulse AI</strong><small>{isAdmin ? "Live SCC report insights" : "Grounded in your live report data"}</small></div>
             <button type="button" aria-label="Close Civic Pulse AI" onClick={() => setOpen(false)}>×</button>
           </header>
           <div className="assistant-messages" aria-live="polite">

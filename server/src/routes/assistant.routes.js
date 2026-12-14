@@ -79,6 +79,7 @@ router.post('/chat', loadAuthenticatedUser, async (req, res, next) => {
       wards: wardRows.map((row) => ({ name: row.name, value: Number(row.value) })),
       statuses: statusRows.map((row) => ({ name: row.name, value: Number(row.value) })),
       reports,
+      audience: isStaff ? 'staff' : 'citizen',
     };
     const localReply = buildAssistantReply(message, context);
     res.status(200).set({

@@ -47,6 +47,10 @@ test('assistant uses supplied live counts and states clearly when context has no
   assert.match(buildAssistantReply('How many reports do I have?', context), /currently shows 3 your reports/);
   assert.match(buildAssistantReply('How many Roads reports?', context), /currently shows 2 Roads reports/);
   assert.match(buildAssistantReply('What are the bridge repair instructions?', context), /couldn't find that information in the live database/);
+  assert.match(buildAssistantReply('How many reports are in the database?', {
+    ...context,
+    audience: 'staff',
+  }), /currently shows 3 reports/);
 });
 
 test('assistant summarizes only the report records included in its authorized context', () => {

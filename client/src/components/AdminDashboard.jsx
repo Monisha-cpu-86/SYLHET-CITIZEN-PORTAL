@@ -6,6 +6,7 @@ import {
   SCC_WARDS,
   REPORT_STATUSES,
 } from "../../../shared/sylhet.js";
+import AssistantWidget from "./AssistantWidget.jsx";
 import { LocationMap } from "./LocationMap.jsx";
 import "./admin.css";
 
@@ -488,6 +489,7 @@ export default function AdminDashboard({ user, onLogout }) {
           </section>
         </div>
       )}
+      <AssistantWidget audience="admin" />
     </div>
   );
 }

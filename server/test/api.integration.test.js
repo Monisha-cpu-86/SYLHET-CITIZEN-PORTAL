@@ -615,7 +615,7 @@ test('API integration: login, report visibility, ownership, and public status re
     body: { message: 'How many reports are in the database?' },
   });
   assert.equal(staffAssistant.response.status, 200);
-  assert.match(staffAssistant.body.reply, /currently shows 2 your reports/);
+  assert.match(staffAssistant.body.reply, /currently shows 2 reports/);
   const invalidAssistantMessage = await request('/api/assistant/chat', {
     cookie: citizenSessions.get(citizens[0].id),
     method: 'POST',

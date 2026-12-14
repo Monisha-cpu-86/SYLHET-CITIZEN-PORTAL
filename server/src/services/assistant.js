@@ -40,8 +40,10 @@ function selectFreeModels(models) {
 }
 
 function safeModelContext(context) {
+  const guidance = context.audience === 'staff' ? adminGuidance : appGuidance;
   return {
-    verified_app_guidance: appGuidance.map(({ answer }) => answer),
+    verified_app_guidance: guidance.map(({ answer }) => answer),
+    audience: context.audience === 'staff' ? 'SCC staff' : 'citizen',
     stats: context.stats,
     categories: context.categories.map(({ name, value }) => ({ name, value })),
     wards: context.wards.map(({ name, value }) => ({ name, value })),
@@ -208,6 +210,15 @@ const appGuidance = [
   },
 ];
 
+const adminGuidance = [
+  {
+    answer: 'Open a report in the SCC inbox to review its status history, public response, and estimated response date.',
+  },
+  {
+    answer: 'Use dashboard metrics and report filters to review current SCC-wide report totals, categories, wards, and statuses.',
+  },
+];
+
 const statusNames = {
   submitted: 'submitted',
   open: 'open',
@@ -225,10 +236,16 @@ function formatStatus(status) {
   return status.replaceAll('_', ' ');
 }
 
-export function buildAssistantReply(message, { stats, categories, wards, statuses, reports }) {
+export function buildAssistantReply(message, { stats, categories, wards, statuses, reports, audience = 'citizen' }) {
   const question = message.trim();
+  const isStaff = audience === 'staff';
   const guidance = appGuidance.find((entry) => entry.match.test(question));
-  if (guidance) return guidance.answer;
+  if (guidance) {
+    if (isStaff && /\b(track|status|update|progress|follow)\b/i.test(question)) {
+      return 'Open a report in the SCC inbox to review its status history, public response, and estimated response date.';
+    }
+    return guidance.answer;
+  }
 
   const category = SCC_REPORT_CATEGORIES.find((item) => question.toLowerCase().includes(item.toLowerCase()));
   const ward = SCC_WARDS.find((item) => question.toLowerCase().includes(item.toLowerCase()));
@@ -238,7 +255,7 @@ export function buildAssistantReply(message, { stats, categories, wards, statuse
 
   if (countQuestion) {
     let rows = statuses;
-    let qualifier = 'your reports';
+    let qualifier = isStaff ? 'reports' : 'your reports';
     if (category) {
       rows = categories.filter((row) => row.name === category);
       qualifier = `${category} reports`;
@@ -248,7 +265,10 @@ export function buildAssistantReply(message, { stats, categories, wards, statuse
     }
     if (status) {
       const count = Number(statuses.find((row) => row.name === status)?.value || 0);
-      return `The live database currently shows ${count} ${status === 'resolved' ? 'resolved' : formatStatus(status)} ${qualifier}.`;
+      const statusLabel = status === 'resolved' ? 'resolved' : formatStatus(status);
+      return isStaff
+        ? `The live database currently shows ${count} ${statusLabel} report${count === 1 ? '' : 's'}.`
+        : `The live database currently shows ${count} of your reports as ${statusLabel}.`;
     }
     if (category || ward) {
       return `The live database currently shows ${Number(rows[0]?.value || 0)} ${qualifier}.`;
@@ -257,7 +277,9 @@ export function buildAssistantReply(message, { stats, categories, wards, statuse
   }
 
   if (/\b(hello|hi|hey|who are you|what can you do)\b/i.test(question)) {
-    return 'I’m Civic Pulse AI, created by Monishar Kar Tithi and her engineering team. I can explain how to use CivicPulse Sylhet and look up live information about reports available to your account.';
+    return isStaff
+      ? 'I’m Civic Pulse AI, created by Monishar Kar Tithi and her engineering team. I can explain the SCC dashboard and look up current report totals, statuses, categories, and wards from the live database.'
+      : 'I’m Civic Pulse AI, created by Monishar Kar Tithi and her engineering team. I can explain how to use CivicPulse Sylhet and look up live information about reports available to your account.';
   }
 
   if (reports.length > 0) {
@@ -269,7 +291,9 @@ export function buildAssistantReply(message, { stats, categories, wards, statuse
   }
 
   if (stats.total > 0 && !status && !category && !ward) {
-    return `I couldn't find that information in the live database. I can currently see ${Number(stats.total)} report${Number(stats.total) === 1 ? '' : 's'} within your account's access.`;
+    return isStaff
+      ? `I couldn't find that information in the live database. I can currently see ${Number(stats.total)} report${Number(stats.total) === 1 ? '' : 's'} in the SCC database.`
+      : `I couldn't find that information in the live database. I can currently see ${Number(stats.total)} report${Number(stats.total) === 1 ? '' : 's'} within your account's access.`;
   }
   return 'I couldn’t find that information in the live database. Try asking about a report category, ward, or status, or ask how to submit and track a report.';
 }
