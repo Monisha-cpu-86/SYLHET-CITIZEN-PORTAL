@@ -12,6 +12,7 @@ import authRouter from './routes/auth.routes.js';
 import complaintsRouter from './routes/complaints.routes.js';
 import dashboardRouter from './routes/dashboard.routes.js';
 import adminRouter from './routes/admin.routes.js';
+import assistantRouter from './routes/assistant.routes.js';
 import errorHandler from './middleware/errorHandler.js';
 
 const app = express();
@@ -77,6 +78,7 @@ app.use('/api/auth', authRouter);
 app.use('/api/complaints', complaintsRouter);
 app.use('/api/dashboard', dashboardRouter);
 app.use('/api/admin', adminRouter);
+app.use('/api/assistant', assistantRouter);
 
 // Health check (no auth needed)
 app.get('/api/health', async (req, res, next) => {

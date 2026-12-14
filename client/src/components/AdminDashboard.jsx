@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { SCC_DEPARTMENTS, SCC_PRIORITIES, REPORT_STATUSES } from "../../../shared/sylhet.js";
+import {
+  SCC_DEPARTMENTS,
+  SCC_PRIORITIES,
+  SCC_REPORT_CATEGORIES,
+  SCC_WARDS,
+  REPORT_STATUSES,
+} from "../../../shared/sylhet.js";
 import { LocationMap } from "./LocationMap.jsx";
 import "./admin.css";
 
@@ -45,6 +51,7 @@ export default function AdminDashboard({ user, onLogout }) {
   const [reports, setReports] = useState([]);
   const [selected, setSelected] = useState(null);
   const [staff, setStaff] = useState([]);
+  const [citizens, setCitizens] = useState([]);
   const [audit, setAudit] = useState([]);
   const [duplicates, setDuplicates] = useState([]);
   const [selectedIds, setSelectedIds] = useState([]);
@@ -52,6 +59,17 @@ export default function AdminDashboard({ user, onLogout }) {
   const [filters, setFilters] = useState({ status: "", ward: "", priority: "", search: "" });
   const [draft, setDraft] = useState({});
   const [staffForm, setStaffForm] = useState({ name: "", email: "", password: "", role: "scc_officer", department: SCC_DEPARTMENTS[0] });
+  const [staffEditingId, setStaffEditingId] = useState(null);
+  const [staffDraft, setStaffDraft] = useState({});
+  const [showCreateReport, setShowCreateReport] = useState(false);
+  const [reportForm, setReportForm] = useState({
+    user_id: "",
+    type: SCC_REPORT_CATEGORIES[0],
+    ward: SCC_WARDS[0],
+    priority: "normal",
+    description: "",
+    location_text: "",
+  });
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -76,6 +94,7 @@ export default function AdminDashboard({ user, onLogout }) {
       adminRequest("/api/admin/audit-log?limit=12").then(setAudit),
       adminRequest("/api/admin/duplicate-candidates").then(setDuplicates),
       user.role === "super_admin" ? adminRequest("/api/admin/staff").then(setStaff) : Promise.resolve(),
+      user.role !== "viewer" ? adminRequest("/api/admin/citizens").then(setCitizens) : Promise.resolve(),
     ]).catch((loadError) => setError(loadError.message));
   }, [refresh, user.role]);
 
@@ -84,7 +103,7 @@ export default function AdminDashboard({ user, onLogout }) {
     events.onmessage = (event) => {
       try {
         const data = JSON.parse(event.data);
-        if (data.type === "report.created" || data.type === "report.updated") refresh().catch((refreshError) => setError(refreshError.message));
+        if (["report.created", "report.updated", "report.deleted"].includes(data.type)) refresh().catch((refreshError) => setError(refreshError.message));
       } catch (parseError) {
         setError(`Could not read a live update: ${parseError.message}`);
       }
@@ -103,6 +122,13 @@ export default function AdminDashboard({ user, onLogout }) {
         assigned_to: report.assigned_to || "",
         public_response: report.public_response || "",
         internal_notes: report.internal_notes || "",
+        type: report.type,
+        ward: report.ward || "",
+        description: report.description,
+        location_text: report.location_text || "",
+        latitude: report.latitude ?? "",
+        longitude: report.longitude ?? "",
+        location_not_shared: Boolean(report.location_not_shared),
         dueAt: report.due_at ? new Date(report.due_at).toISOString().slice(0, 10) : "",
       });
       setDialogError("");
@@ -119,7 +145,13 @@ export default function AdminDashboard({ user, onLogout }) {
     setDialogError("");
     setDialogMessage("");
     try {
-      const body = { ...draft, assigned_to: draft.assigned_to || null, dueAt: draft.dueAt || null };
+      const body = {
+        ...draft,
+        assigned_to: draft.assigned_to || null,
+        dueAt: draft.dueAt || null,
+        latitude: draft.latitude === "" ? null : Number(draft.latitude),
+        longitude: draft.longitude === "" ? null : Number(draft.longitude),
+      };
       const updated = await adminRequest(`/api/admin/reports/${selected.id}`, {
         method: "PATCH",
         body: JSON.stringify(body),
@@ -166,6 +198,77 @@ export default function AdminDashboard({ user, onLogout }) {
       setMessage("Staff account created.");
     } catch (staffError) {
       setError(staffError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveStaff(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await adminRequest(`/api/admin/staff/${staffEditingId}`, {
+        method: "PATCH",
+        body: JSON.stringify(staffDraft),
+      });
+      setStaff(await adminRequest("/api/admin/staff"));
+      setStaffEditingId(null);
+      setStaffDraft({});
+      setMessage("Staff account updated.");
+    } catch (staffError) {
+      setError(staffError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteStaff(member) {
+    if (!window.confirm(`Deactivate ${member.name}'s staff account?`)) return;
+    setBusy(true);
+    setError("");
+    try {
+      await adminRequest(`/api/admin/staff/${member.id}`, { method: "DELETE" });
+      setStaff(await adminRequest("/api/admin/staff"));
+      setMessage("Staff account deactivated.");
+    } catch (staffError) {
+      setError(staffError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createReport(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await adminRequest("/api/admin/reports", {
+        method: "POST",
+        body: JSON.stringify({ ...reportForm, user_id: Number(reportForm.user_id) }),
+      });
+      setShowCreateReport(false);
+      setReportForm({ user_id: "", type: SCC_REPORT_CATEGORIES[0], ward: SCC_WARDS[0], priority: "normal", description: "", location_text: "" });
+      setMessage("Report created.");
+      await refresh();
+    } catch (createError) {
+      setError(createError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function archiveReport() {
+    if (!selected || !window.confirm(`Archive ${selected.report_code}? This removes it from active reports.`)) return;
+    setBusy(true);
+    setDialogError("");
+    try {
+      await adminRequest(`/api/admin/reports/${selected.id}`, { method: "DELETE" });
+      setSelected(null);
+      setMessage(`${selected.report_code} archived.`);
+      await refresh();
+    } catch (archiveError) {
+      setDialogError(archiveError.message);
     } finally {
       setBusy(false);
     }
@@ -248,7 +351,10 @@ export default function AdminDashboard({ user, onLogout }) {
         <section className="admin-panel">
           <div className="admin-section-heading">
             <div><span className="eyebrow">SERVICE REQUESTS</span><h2>Report inbox <span className="count-pill">{reports.length}</span></h2></div>
+          <div className="admin-actions">
+            {user.role !== "viewer" && <button className="button button-primary" type="button" onClick={() => setShowCreateReport(true)}>Create report</button>}
             <a className="button button-quiet" href={`/api/admin/reports/export.csv?${filtersQuery}`}>Export CSV</a>
+          </div>
           </div>
           <div className="admin-filters">
             <input aria-label="Search reports" placeholder="Search report or citizen" value={filters.search} onChange={(event) => setFilters({ ...filters, search: event.target.value })} />
@@ -290,7 +396,26 @@ export default function AdminDashboard({ user, onLogout }) {
         {user.role === "super_admin" && (
           <section className="admin-panel">
             <div className="admin-section-heading"><div><span className="eyebrow">ACCESS CONTROL</span><h2>SCC staff</h2></div></div>
-            <ul className="staff-list">{staff.map((member) => <li key={member.id}><span><b>{member.name}</b><small>{member.email} · {member.department || "All departments"}</small></span><span className="staff-role">{member.role.replaceAll("_", " ")}</span></li>)}</ul>
+            <ul className="staff-list">{staff.map((member) => (
+              <li key={member.id}>
+                <span><b>{member.name}</b><small>{member.email} · {member.department || "All departments"}</small></span>
+                <span className="staff-role">{member.role.replaceAll("_", " ")}</span>
+                <button className="button button-quiet" type="button" onClick={() => {
+                  setStaffEditingId(member.id);
+                  setStaffDraft({ name: member.name, email: member.email, role: member.role, department: member.department || "", password: "" });
+                }}>Edit</button>
+                <button className="button button-quiet" type="button" disabled={busy} onClick={() => deleteStaff(member)}>Deactivate</button>
+              </li>
+            ))}</ul>
+            {staffEditingId !== null && <form className="staff-create-form" onSubmit={saveStaff}>
+              <input required maxLength="120" aria-label="Edit staff name" value={staffDraft.name} onChange={(event) => setStaffDraft({ ...staffDraft, name: event.target.value })} />
+              <input required type="email" aria-label="Edit staff email" value={staffDraft.email} onChange={(event) => setStaffDraft({ ...staffDraft, email: event.target.value })} />
+              <input type="password" minLength="12" maxLength="128" aria-label="New staff password" placeholder="Leave blank to keep current password" value={staffDraft.password} onChange={(event) => setStaffDraft({ ...staffDraft, password: event.target.value })} />
+              <select aria-label="Edit staff role" value={staffDraft.role} onChange={(event) => setStaffDraft({ ...staffDraft, role: event.target.value })}><option value="scc_officer">SCC officer</option><option value="viewer">Viewer</option></select>
+              <select aria-label="Edit staff department" value={staffDraft.department} onChange={(event) => setStaffDraft({ ...staffDraft, department: event.target.value })}><option value="">All departments</option>{SCC_DEPARTMENTS.map((department) => <option key={department}>{department}</option>)}</select>
+              <button className="button button-primary" disabled={busy}>Save staff changes</button>
+              <button className="button button-quiet" type="button" onClick={() => setStaffEditingId(null)}>Cancel</button>
+            </form>}
             <form className="staff-create-form" onSubmit={createStaff}>
               <input required maxLength="120" placeholder="Staff name" aria-label="Staff name" value={staffForm.name} onChange={(event) => setStaffForm({ ...staffForm, name: event.target.value })} />
               <input required type="email" placeholder="Staff email" aria-label="Staff email" value={staffForm.email} onChange={(event) => setStaffForm({ ...staffForm, email: event.target.value })} />
@@ -326,6 +451,13 @@ export default function AdminDashboard({ user, onLogout }) {
             {selected.history?.length > 0 && <ol className="report-timeline">{selected.history.map((event) => <li key={event.id}><b>{statusLabels[event.to_status] || event.to_status}</b><small>{new Date(event.created_at).toLocaleString()} · {event.changed_by_name || "Citizen"}</small>{event.public_note && <p>{event.public_note}</p>}</li>)}</ol>}
             <form className="form-stack admin-edit-form" onSubmit={saveReport}>
               <label>Status<select disabled={user.role === "viewer"} value={draft.status || ""} onChange={(event) => setDraft({ ...draft, status: event.target.value })}>{REPORT_STATUSES.filter((status) => status !== "confirmed_resolved").map((status) => <option key={status} value={status}>{statusLabels[status]}</option>)}</select></label>
+              <label>Category<select disabled={user.role === "viewer"} value={draft.type || ""} onChange={(event) => setDraft({ ...draft, type: event.target.value })}>{SCC_REPORT_CATEGORIES.map((category) => <option key={category}>{category}</option>)}</select></label>
+              <label>Ward<select disabled={user.role === "viewer"} value={draft.ward || ""} onChange={(event) => setDraft({ ...draft, ward: event.target.value })}><option value="">Unassigned</option>{SCC_WARDS.map((ward) => <option key={ward}>{ward}</option>)}</select></label>
+              <label>Issue description<textarea disabled={user.role === "viewer"} rows="4" maxLength="4000" value={draft.description || ""} onChange={(event) => setDraft({ ...draft, description: event.target.value })} /></label>
+              <label>Location details<input disabled={user.role === "viewer"} maxLength="500" value={draft.location_text || ""} onChange={(event) => setDraft({ ...draft, location_text: event.target.value })} /></label>
+              <label>Latitude<input disabled={user.role === "viewer"} type="number" step="any" value={draft.latitude ?? ""} onChange={(event) => setDraft({ ...draft, latitude: event.target.value })} /></label>
+              <label>Longitude<input disabled={user.role === "viewer"} type="number" step="any" value={draft.longitude ?? ""} onChange={(event) => setDraft({ ...draft, longitude: event.target.value })} /></label>
+              <label className="admin-checkbox-label"><input disabled={user.role === "viewer"} type="checkbox" checked={Boolean(draft.location_not_shared)} onChange={(event) => setDraft({ ...draft, location_not_shared: event.target.checked })} /> Citizen chose not to share location</label>
               <label>Priority<select disabled={user.role === "viewer"} value={draft.priority || ""} onChange={(event) => setDraft({ ...draft, priority: event.target.value })}>{SCC_PRIORITIES.map((priority) => <option key={priority} value={priority}>{priority.replaceAll("_", " ")}</option>)}</select></label>
               <label>Department<select disabled={user.role === "viewer"} value={draft.assigned_department || ""} onChange={(event) => setDraft({ ...draft, assigned_department: event.target.value })}><option value="">Unassigned</option>{SCC_DEPARTMENTS.map((department) => <option key={department}>{department}</option>)}</select></label>
               {user.role === "super_admin" && <label>Assigned officer<select value={draft.assigned_to || ""} onChange={(event) => setDraft({ ...draft, assigned_to: event.target.value })}><option value="">Unassigned</option>{staff.filter((member) => ["scc_officer", "super_admin"].includes(member.role)).map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>}
@@ -333,6 +465,25 @@ export default function AdminDashboard({ user, onLogout }) {
               <label>Public response<textarea disabled={user.role === "viewer"} rows="3" maxLength="4000" value={draft.public_response || ""} onChange={(event) => setDraft({ ...draft, public_response: event.target.value })} /></label>
               {user.role !== "viewer" && <label>Internal staff note<textarea rows="3" maxLength="10000" value={draft.internal_notes || ""} onChange={(event) => setDraft({ ...draft, internal_notes: event.target.value })} /></label>}
               {user.role !== "viewer" && <button className="button button-primary" disabled={busy}>{busy ? "Saving..." : "Save report updates"}</button>}
+              {user.role === "super_admin" && <button className="button button-danger" type="button" disabled={busy} onClick={archiveReport}>Archive report</button>}
+            </form>
+          </section>
+        </div>
+      )}
+      {showCreateReport && (
+        <div className="admin-dialog-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setShowCreateReport(false)}>
+          <section className="admin-dialog" role="dialog" aria-modal="true" aria-labelledby="create-report-title">
+            <button className="dialog-close" type="button" onClick={() => setShowCreateReport(false)} aria-label="Close create report form">×</button>
+            <span className="eyebrow">SERVICE REQUESTS</span><h2 id="create-report-title">Create report</h2>
+            <form className="form-stack admin-edit-form" onSubmit={createReport}>
+              <label>Citizen<select required value={reportForm.user_id} onChange={(event) => setReportForm({ ...reportForm, user_id: event.target.value })}><option value="">Select a citizen</option>{citizens.map((citizen) => <option key={citizen.id} value={citizen.id}>{citizen.name} · {citizen.email}</option>)}</select></label>
+              <label>Category<select value={reportForm.type} onChange={(event) => setReportForm({ ...reportForm, type: event.target.value })}>{SCC_REPORT_CATEGORIES.map((category) => <option key={category}>{category}</option>)}</select></label>
+              <label>Ward<select value={reportForm.ward} onChange={(event) => setReportForm({ ...reportForm, ward: event.target.value })}><option value="">Unassigned</option>{SCC_WARDS.map((ward) => <option key={ward}>{ward}</option>)}</select></label>
+              <label>Priority<select value={reportForm.priority} onChange={(event) => setReportForm({ ...reportForm, priority: event.target.value })}>{SCC_PRIORITIES.map((priority) => <option key={priority} value={priority}>{priority.replaceAll("_", " ")}</option>)}</select></label>
+              <label>Location details<input maxLength="500" value={reportForm.location_text} onChange={(event) => setReportForm({ ...reportForm, location_text: event.target.value })} /></label>
+              <label>Description<textarea required minLength="8" maxLength="4000" rows="4" value={reportForm.description} onChange={(event) => setReportForm({ ...reportForm, description: event.target.value })} /></label>
+              <p className="field-hint">The report will be added to the selected citizen’s account and start in Submitted status.</p>
+              <button className="button button-primary" disabled={busy || citizens.length === 0}>{busy ? "Creating..." : "Create report"}</button>
             </form>
           </section>
         </div>

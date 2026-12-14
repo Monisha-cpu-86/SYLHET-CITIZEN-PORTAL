@@ -61,9 +61,24 @@ function createMockConnection() {
         const complaint = complaints.find((entry) => entry.id === Number(params[0]) && !entry.deleted_at);
         return executeResult(complaint ? [{ ...complaint }] : []);
       }
+      if (query.startsWith('SELECT id, report_code FROM complaints WHERE id = ? AND deleted_at IS NULL FOR UPDATE')) {
+        const complaint = complaints.find((entry) => entry.id === Number(params[0]) && !entry.deleted_at);
+        return executeResult(complaint ? [{ id: complaint.id, report_code: complaint.report_code }] : []);
+      }
+      if (query.startsWith("SELECT id FROM users WHERE id = ? AND role = 'citizen'")) {
+        const user = users.find((entry) => entry.id === Number(params[0]) && entry.role === 'citizen' && !entry.deleted_at);
+        return executeResult(user ? [{ id: user.id }] : []);
+      }
       if (query.startsWith('UPDATE complaints SET report_code = ? WHERE id = ?')) {
         const complaint = complaints.find((entry) => entry.id === Number(params[1]));
         complaint.report_code = params[0];
+        return writeResult({ affectedRows: 1 });
+      }
+      if (query.startsWith('UPDATE complaints SET deleted_at = ?')) {
+        const complaint = complaints.find((entry) => entry.id === Number(params[2]));
+        assert.ok(complaint, `Expected complaint ${params[2]} to exist`);
+        complaint.deleted_at = params[0];
+        complaint.updated_at = params[1];
         return writeResult({ affectedRows: 1 });
       }
       if (query.startsWith('UPDATE complaints SET ')) {
@@ -75,6 +90,33 @@ function createMockConnection() {
         return writeResult({ affectedRows: 1 });
       }
       if (query.startsWith('INSERT INTO complaints')) {
+        if (query.includes("VALUES (?, ?, ?, ?, 'submitted', ?, ?, ?, ?, ?, ?, ?, ?)")) {
+          const [user_id, type, ward, description, priority, latitude, longitude, location_text, location_not_shared, created_at, updated_at] = params;
+          const complaint = {
+            id: nextComplaintId++,
+            user_id,
+            type,
+            ward,
+            description,
+            status: 'submitted',
+            priority,
+            latitude,
+            longitude,
+            location_text,
+            location_not_shared,
+            created_at,
+            updated_at,
+            report_code: null,
+            public_response: null,
+            internal_notes: null,
+            due_at: null,
+            assigned_department: null,
+            assigned_to: null,
+            deleted_at: null,
+          };
+          complaints.push(complaint);
+          return writeResult({ insertId: complaint.id });
+        }
         const [user_id, type, ward, description, priority, latitude, longitude, location_text, location_not_shared, idempotency_key, created_at, updated_at] = params;
         const complaint = {
           id: nextComplaintId++,
@@ -254,6 +296,56 @@ async function mockExecute(sql, params = []) {
   }
   if (query.startsWith('SELECT COUNT(*) AS total FROM complaints c JOIN users u')) {
     return executeResult([{ total: complaints.filter((entry) => !entry.deleted_at).length }]);
+  }
+  if (query.startsWith('SELECT COUNT(*) AS total, SUM(status IN')) {
+    const visible = complaints.filter((entry) => !entry.deleted_at
+      && (!query.includes('c.user_id = ?') || entry.user_id === Number(params[0])));
+    return executeResult([{
+      total: visible.length,
+      inProgress: visible.filter((entry) => ['submitted', 'open', 'acknowledged', 'reopened', 'in_progress'].includes(entry.status)).length,
+      resolved: visible.filter((entry) => ['resolved', 'confirmed_resolved'].includes(entry.status)).length,
+    }]);
+  }
+  if (query.startsWith('SELECT c.type AS name, COUNT(*) AS value')) {
+    const visible = complaints.filter((entry) => !entry.deleted_at
+      && (!query.includes('c.user_id = ?') || entry.user_id === Number(params[0])));
+    return executeResult([...new Set(visible.map((entry) => entry.type))].map((name) => ({
+      name,
+      value: visible.filter((entry) => entry.type === name).length,
+    })));
+  }
+  if (query.startsWith('SELECT c.ward AS name, COUNT(*) AS value')) {
+    const visible = complaints.filter((entry) => !entry.deleted_at && entry.ward
+      && (!query.includes('c.user_id = ?') || entry.user_id === Number(params[0])));
+    return executeResult([...new Set(visible.map((entry) => entry.ward))].map((name) => ({
+      name,
+      value: visible.filter((entry) => entry.ward === name).length,
+    })));
+  }
+  if (query.startsWith('SELECT c.status AS name, COUNT(*) AS value')) {
+    const visible = complaints.filter((entry) => !entry.deleted_at
+      && (!query.includes('c.user_id = ?') || entry.user_id === Number(params[0])));
+    return executeResult([...new Set(visible.map((entry) => entry.status))].map((name) => ({
+      name,
+      value: visible.filter((entry) => entry.status === name).length,
+    })));
+  }
+  if (query.startsWith('SELECT c.report_code, c.type, c.ward, c.status, c.public_response')) {
+    const scoped = query.includes('c.user_id = ?');
+    const ownerId = scoped ? Number(params[0]) : null;
+    const searchParams = params.slice(scoped ? 1 : 0);
+    const visible = complaints.filter((entry) => !entry.deleted_at && (!scoped || entry.user_id === ownerId));
+    const matches = visible.filter((entry) => searchParams.length === 0 || searchParams.some((pattern) => {
+      const term = String(pattern).replace(/%/g, '').toLowerCase();
+      return [entry.report_code, entry.type, entry.ward, entry.description].some((value) => String(value || '').toLowerCase().includes(term));
+    }));
+    return executeResult(matches.slice(0, 5).map((entry) => ({
+      report_code: entry.report_code,
+      type: entry.type,
+      ward: entry.ward,
+      status: entry.status,
+      public_response: entry.public_response,
+    })));
   }
   if (query.startsWith('SELECT c.*, u.name AS citizen_name, u.email AS citizen_email')) {
     const complaint = complaints.find((entry) => entry.id === Number(params[0]) && !entry.deleted_at);
@@ -495,6 +587,48 @@ test('API integration: login, report visibility, ownership, and public status re
   assert.equal(adminCanReadPublicResponse.response.status, 200);
   assert.equal(adminCanReadPublicResponse.body.internal_notes, 'Integration-only private staff note.');
   assert.equal(adminCanReadPublicResponse.body.public_response, statusResponse.body.public_response);
+
+  const citizenAssistant = await request('/api/assistant/chat', {
+    cookie: citizenSessions.get(citizens[0].id),
+    method: 'POST',
+    body: { message: 'How many reports do I have?' },
+  });
+  assert.equal(citizenAssistant.response.status, 200);
+  assert.match(citizenAssistant.body.reply, /currently shows 2 your reports/);
+  const staffAssistant = await request('/api/assistant/chat', {
+    cookie: adminLogin.cookie,
+    method: 'POST',
+    body: { message: 'How many reports are in the database?' },
+  });
+  assert.equal(staffAssistant.response.status, 200);
+  assert.match(staffAssistant.body.reply, /currently shows 2 your reports/);
+  const invalidAssistantMessage = await request('/api/assistant/chat', {
+    cookie: citizenSessions.get(citizens[0].id),
+    method: 'POST',
+    body: { message: '  ' },
+  });
+  assert.equal(invalidAssistantMessage.response.status, 400);
+
+  const createdByStaff = await request('/api/admin/reports', {
+    cookie: adminLogin.cookie,
+    method: 'POST',
+    body: {
+      user_id: citizens[1].id,
+      type: 'Roads',
+      ward: 'Ward 2',
+      description: 'Staff-entered pothole report for the citizen.',
+      priority: 'normal',
+    },
+  });
+  assert.equal(createdByStaff.response.status, 201);
+  assert.match(createdByStaff.body.report_code, /^SCC-\d{4}-\d{6}$/);
+  const archivedByAdmin = await request(`/api/admin/reports/${createdByStaff.body.id}`, {
+    cookie: adminLogin.cookie,
+    method: 'DELETE',
+    body: {},
+  });
+  assert.equal(archivedByAdmin.response.status, 200);
+  assert.equal(complaints.find((entry) => entry.id === createdByStaff.body.id).deleted_at instanceof Date, true);
 });
 
 after(async () => {

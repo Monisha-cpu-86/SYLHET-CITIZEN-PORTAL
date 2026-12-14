@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { SCC_PRIORITIES, SCC_REPORT_CATEGORIES, SCC_WARDS, SYLHET_MAP_DEFAULTS, isWithinSccBounds } from "../../shared/sylhet.js";
 import { LocationMap } from "./components/LocationMap.jsx";
 import AdminDashboard from "./components/AdminDashboard.jsx";
+import AssistantWidget from "./components/AssistantWidget.jsx";
 import "leaflet/dist/leaflet.css";
 
 const demoAccounts = [
@@ -911,6 +912,7 @@ export default function App() {
         </div>
         <footer className="page-footer"><span>CivicPulse Sylhet</span><span>Small actions. Better communities.</span></footer>
       </main>
+      <AssistantWidget />
     </div>
   );
 }

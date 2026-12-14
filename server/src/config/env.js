@@ -20,6 +20,7 @@ export const DB_PORT = Number(process.env.MYSQL_PORT || process.env.DB_PORT || 3
 export const DB_NAME = process.env.MYSQL_DATABASE || process.env.DB_NAME || 'civicpulse_bd';
 export const DB_USER = process.env.MYSQL_USER || process.env.DB_USER || 'root';
 export const DB_PASSWORD = process.env.MYSQL_PASSWORD || process.env.DB_PASSWORD || '';
+export const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY || '';
 export const MYSQL_SSL = ['true', '1', 'required'].includes((process.env.MYSQL_SSL || '').toLowerCase());
 export const MYSQL_CA_CERT = process.env.MYSQL_CA_CERT
   ? process.env.MYSQL_CA_CERT.replace(/\\n/g, '\n')

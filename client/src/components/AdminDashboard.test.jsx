@@ -33,6 +33,7 @@ function jsonResponse(body) {
 
 function mockAdminApi() {
   let report = { ...initialReport };
+  let createdReport;
   globalThis.fetch = vi.fn(async (path, options = {}) => {
     const url = String(path);
     if (url === '/api/admin/overview') {
@@ -41,6 +42,11 @@ function mockAdminApi() {
     if (url.startsWith('/api/admin/reports?')) return jsonResponse({ items: [report], total: 1 });
     if (url === '/api/admin/audit-log?limit=12' || url === '/api/admin/duplicate-candidates') return jsonResponse([]);
     if (url === '/api/admin/staff') return jsonResponse([{ id: 9, name: 'SCC Officer', role: 'scc_officer' }]);
+    if (url === '/api/admin/citizens') return jsonResponse([{ id: 3, name: 'Ayesha Rahman', email: 'ayesha@example.com' }]);
+    if (url === '/api/admin/reports' && options.method === 'POST') {
+      createdReport = JSON.parse(options.body);
+      return jsonResponse({ id: 31, report_code: 'SCC-2026-000031', status: 'submitted' });
+    }
     if (url === `/api/admin/reports/${report.id}` && options.method === 'PATCH') {
       report = { ...report, ...JSON.parse(options.body) };
       return jsonResponse(report);
@@ -48,7 +54,7 @@ function mockAdminApi() {
     if (url === `/api/admin/reports/${report.id}`) return jsonResponse(report);
     return jsonResponse({ message: `Unexpected request: ${url}` });
   });
-  return () => report;
+  return () => ({ report, createdReport });
 }
 
 async function openReport(user) {
@@ -94,8 +100,8 @@ describe('admin report management', () => {
     expect(dueDateInput).toHaveValue('2026-11-02');
 
     await user.click(screen.getByRole('button', { name: 'Save report updates' }));
-    await waitFor(() => expect(getReport().public_response).toBe('Our water team has been assigned to repair the leak.'));
-    expect(getReport().dueAt).toBe('2026-11-02');
+    await waitFor(() => expect(getReport().report.public_response).toBe('Our water team has been assigned to repair the leak.'));
+    expect(getReport().report.dueAt).toBe('2026-11-02');
     expect(await screen.findByRole('status')).toHaveTextContent('Report updates saved.');
     expect(screen.getByLabelText('Public response')).toHaveValue('Our water team has been assigned to repair the leak.');
   });
@@ -108,9 +114,30 @@ describe('admin report management', () => {
 
     await user.click(screen.getByRole('button', { name: 'Accept / acknowledge report' }));
 
-    await waitFor(() => expect(getReport().status).toBe('acknowledged'));
+    await waitFor(() => expect(getReport().report.status).toBe('acknowledged'));
     expect(await screen.findByRole('status')).toHaveTextContent('SCC-2026-000026 accepted and acknowledged.');
     expect(screen.getByLabelText('Status')).toHaveValue('acknowledged');
     expect(screen.queryByRole('button', { name: 'Accept / acknowledge report' })).not.toBeInTheDocument();
+  });
+
+  it('lets authorized staff create a report for an active citizen', async () => {
+    const getApiState = mockAdminApi();
+    const user = userEvent.setup();
+    render(<AdminDashboard user={{ name: 'SCC Officer', role: 'scc_officer' }} onLogout={vi.fn()} />);
+    await user.click(await screen.findByRole('button', { name: 'Create report' }));
+
+    await user.selectOptions(screen.getByLabelText('Citizen'), '3');
+    await user.selectOptions(screen.getByLabelText('Category'), 'Roads');
+    await user.selectOptions(screen.getByLabelText('Ward'), 'Ward 2');
+    await user.type(screen.getByLabelText('Description'), 'A pothole needs repair by the school.');
+    await user.click(screen.getAllByRole('button', { name: 'Create report', exact: true })[1]);
+
+    await waitFor(() => expect(getApiState().createdReport).toMatchObject({
+      user_id: 3,
+      type: 'Roads',
+      ward: 'Ward 2',
+      description: 'A pothole needs repair by the school.',
+    }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Report created.');
   });
 });

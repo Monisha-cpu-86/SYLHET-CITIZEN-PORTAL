@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  buildAssistantReply,
+  createOpenRouterClient,
+  CIVIC_PULSE_AI_SYSTEM_PROMPT,
+} from '../src/services/assistant.js';
+
+const emptyContext = {
+  stats: { total: 0, inProgress: 0, resolved: 0 },
+  categories: [],
+  wards: [],
+  statuses: [],
+  reports: [],
+};
+
+test('Civic Pulse AI identity and verified app guidance are available without database assumptions', () => {
+  assert.match(CIVIC_PULSE_AI_SYSTEM_PROMPT, /Monishar Kar Tithi and her engineering team/);
+  assert.match(CIVIC_PULSE_AI_SYSTEM_PROMPT, /Never invent report details/);
+  assert.match(buildAssistantReply('How do I submit a report?', emptyContext), /choose a category and ward/);
+});
+
+test('assistant uses supplied live counts and states clearly when context has no answer', () => {
+  const context = {
+    ...emptyContext,
+    stats: { total: 3, inProgress: 2, resolved: 1 },
+    statuses: [{ name: 'submitted', value: 1 }, { name: 'in_progress', value: 2 }],
+    categories: [{ name: 'Roads', value: 2 }],
+    wards: [{ name: 'Ward 1', value: 2 }],
+  };
+  assert.match(buildAssistantReply('How many reports do I have?', context), /currently shows 3 your reports/);
+  assert.match(buildAssistantReply('How many Roads reports?', context), /currently shows 2 Roads reports/);
+  assert.match(buildAssistantReply('What are the bridge repair instructions?', context), /couldn't find that information in the live database/);
+});
+
+test('assistant summarizes only the report records included in its authorized context', () => {
+  const context = {
+    ...emptyContext,
+    reports: [{
+      report_code: 'SCC-2026-000001',
+      type: 'Roads',
+      ward: 'Ward 1',
+      status: 'in_progress',
+      public_response: 'A team will inspect the road.',
+    }],
+  };
+  const reply = buildAssistantReply('Tell me about pothole repairs', context);
+  assert.match(reply, /SCC-2026-000001/);
+  assert.match(reply, /A team will inspect the road/);
+  assert.doesNotMatch(reply, /citizen@example\.com/);
+});
+
+test('OpenRouter discovers current free text models, cascades failures, and sends only safe context', async () => {
+  const calls = [];
+  const freeModel = (id, created) => ({
+    id,
+    created,
+    pricing: { prompt: '0', completion: '0' },
+    architecture: { output_modalities: ['text'] },
+    endpoints: ['/api/v1/chat/completions'],
+  });
+  const client = createOpenRouterClient({
+    apiKey: 'test-key',
+    modelsUrl: 'https://models.test',
+    chatUrl: 'https://chat.test',
+    fetchImpl: async (url, options) => {
+      if (url === 'https://models.test') {
+        return {
+          ok: true,
+          json: async () => ({
+            data: [
+              { ...freeModel('newest:free', 3) },
+              { ...freeModel('older:free', 2) },
+              { ...freeModel('paid/model', 4), pricing: { prompt: '1', completion: '1' } },
+            ],
+          }),
+        };
+      }
+      const request = JSON.parse(options.body);
+      calls.push(request);
+      if (request.model === 'newest:free') return { ok: false, status: 503 };
+      return {
+        ok: true,
+        json: async () => ({ choices: [{ message: { content: 'There are two Roads reports.' } }] }),
+      };
+    },
+  });
+  const context = {
+    ...emptyContext,
+    categories: [{ name: 'Roads', value: 2 }],
+    reports: [{
+      report_code: 'PRIVATE-REPORT-ID',
+      type: 'Roads',
+      ward: 'Ward 1',
+      status: 'open',
+      description: 'Private report description',
+      public_response: 'Private citizen response',
+      internal_notes: 'Staff-only note',
+    }],
+  };
+
+  const result = await client.generateReply('How many Roads reports?', context);
+
+  assert.equal(result.reply, 'There are two Roads reports.');
+  assert.equal(result.model, 'older:free');
+  assert.deepEqual(calls.map((request) => request.model), ['newest:free', 'older:free']);
+  const modelContext = calls[0].messages[1].content;
+  assert.match(modelContext, /"name":"Roads"/);
+  assert.doesNotMatch(modelContext, /PRIVATE-REPORT-ID|Private report description|Private citizen response|Staff-only note/);
+});
+
+test('OpenRouter reports when the free model cascade is exhausted', async () => {
+  const client = createOpenRouterClient({
+    apiKey: 'test-key',
+    modelsUrl: 'https://models.test',
+    chatUrl: 'https://chat.test',
+    fetchImpl: async (url) => {
+      if (url === 'https://models.test') {
+        return {
+          ok: true,
+          json: async () => ({
+            data: [{
+              id: 'unavailable:free',
+              pricing: { prompt: '0', completion: '0' },
+              architecture: { output_modalities: ['text'] },
+              endpoints: ['/api/v1/chat/completions'],
+            }],
+          }),
+        };
+      }
+      return { ok: false, status: 503 };
+    },
+  });
+
+  const result = await client.generateReply('How many reports?', emptyContext);
+
+  assert.equal(result.reply, null);
+  assert.match(result.error, /unavailable:free: HTTP 503/);
+});

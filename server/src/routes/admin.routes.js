@@ -3,7 +3,14 @@ import bcrypt from 'bcryptjs';
 import db from '../db.js';
 import { addAdminClient, publishReportEvent } from '../events.js';
 import { loadAuthenticatedUser, requireRoles } from '../middleware/auth.js';
-import { SCC_DEPARTMENTS, SCC_PRIORITIES, REPORT_STATUSES } from '../../../shared/sylhet.js';
+import {
+  SCC_DEPARTMENTS,
+  SCC_PRIORITIES,
+  SCC_REPORT_CATEGORIES,
+  SCC_WARDS,
+  REPORT_STATUSES,
+  toReadableReportId,
+} from '../../../shared/sylhet.js';
 
 const router = Router();
 const adminRoles = ['super_admin', 'scc_officer', 'viewer'];
@@ -180,6 +187,99 @@ router.get('/reports', async (req, res, next) => {
   }
 });
 
+router.get('/citizens', requireRoles('super_admin', 'scc_officer'), async (req, res, next) => {
+  try {
+    const [rows] = await db.execute(
+      `SELECT id, name, email FROM users
+       WHERE role = 'citizen' AND deleted_at IS NULL ORDER BY name LIMIT 500`,
+    );
+    res.json(rows);
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/reports', requireRoles('super_admin', 'scc_officer'), async (req, res, next) => {
+  const {
+    user_id: userId,
+    type,
+    ward,
+    description,
+    priority = 'normal',
+    latitude,
+    longitude,
+    location_text: locationText,
+  } = req.body || {};
+  const parsedUserId = Number(userId);
+  const hasCoordinates = latitude !== undefined && latitude !== null && latitude !== ''
+    && longitude !== undefined && longitude !== null && longitude !== '';
+  const parsedLatitude = hasCoordinates ? Number(latitude) : null;
+  const parsedLongitude = hasCoordinates ? Number(longitude) : null;
+  if (!Number.isSafeInteger(parsedUserId) || parsedUserId < 1
+    || !SCC_REPORT_CATEGORIES.includes(type)
+    || (ward && !SCC_WARDS.includes(ward))
+    || typeof description !== 'string' || description.trim().length < 8 || description.trim().length > 4000
+    || !SCC_PRIORITIES.includes(priority)
+    || (locationText !== undefined && (typeof locationText !== 'string' || locationText.length > 500))
+    || (hasCoordinates && (!Number.isFinite(parsedLatitude) || parsedLatitude < -90 || parsedLatitude > 90
+      || !Number.isFinite(parsedLongitude) || parsedLongitude < -180 || parsedLongitude > 180))) {
+    return res.status(400).json({ message: 'Provide a citizen, valid category, ward, description, priority, and optional map coordinates.' });
+  }
+
+  let connection;
+  try {
+    connection = await db.getConnection();
+    await connection.beginTransaction();
+    const [citizens] = await connection.execute(
+      "SELECT id FROM users WHERE id = ? AND role = 'citizen' AND deleted_at IS NULL",
+      [parsedUserId],
+    );
+    if (citizens.length === 0) {
+      await connection.rollback();
+      return res.status(400).json({ message: 'Select an active citizen account for this report.' });
+    }
+    const now = new Date();
+    const [created] = await connection.execute(
+      `INSERT INTO complaints
+        (user_id, type, ward, description, status, priority, latitude, longitude, location_text,
+         location_not_shared, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'submitted', ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        parsedUserId,
+        type,
+        ward || null,
+        description.trim(),
+        priority,
+        hasCoordinates ? parsedLatitude : null,
+        hasCoordinates ? parsedLongitude : null,
+        locationText?.trim() || null,
+        !hasCoordinates,
+        now,
+        now,
+      ],
+    );
+    const reportCode = toReadableReportId(created.insertId, now.getFullYear());
+    await connection.execute('UPDATE complaints SET report_code = ? WHERE id = ?', [reportCode, created.insertId]);
+    await connection.execute(
+      `INSERT INTO complaint_status_history (complaint_id, changed_by, from_status, to_status, created_at)
+       VALUES (?, ?, NULL, 'submitted', ?)`,
+      [created.insertId, req.user.id, now],
+    );
+    await connection.execute(
+      'INSERT INTO audit_log (actor_id, complaint_id, action, details, created_at) VALUES (?, ?, ?, ?, ?)',
+      [req.user.id, created.insertId, 'report.created_by_staff', JSON.stringify({ reportCode }), now],
+    );
+    await connection.commit();
+    publishReportEvent({ type: 'report.created', complaintId: created.insertId, reportCode });
+    res.status(201).json({ id: created.insertId, report_code: reportCode, status: 'submitted' });
+  } catch (error) {
+    if (connection) await connection.rollback();
+    next(error);
+  } finally {
+    connection?.release();
+  }
+});
+
 router.get('/reports/:id', async (req, res, next) => {
   try {
     const [reports] = await db.execute(
@@ -213,7 +313,11 @@ router.get('/reports/:id', async (req, res, next) => {
 });
 
 router.patch('/reports/:id', requireRoles('super_admin', 'scc_officer'), async (req, res, next) => {
-  const allowed = new Set(['status', 'priority', 'assigned_department', 'assigned_to', 'internal_notes', 'public_response', 'resolutionDays', 'dueAt']);
+  const allowed = new Set([
+    'type', 'ward', 'description', 'location_text', 'latitude', 'longitude', 'location_not_shared',
+    'status', 'priority', 'assigned_department', 'assigned_to', 'internal_notes', 'public_response',
+    'resolutionDays', 'dueAt',
+  ]);
   const supplied = Object.keys(req.body || {});
   if (supplied.length === 0 || supplied.some((key) => !allowed.has(key))) {
     return res.status(400).json({ message: 'The request contains unsupported report fields.' });
@@ -230,6 +334,59 @@ router.patch('/reports/:id', requireRoles('super_admin', 'scc_officer'), async (
     }
 
     const updates = {};
+    if ('type' in req.body) {
+      if (!SCC_REPORT_CATEGORIES.includes(req.body.type)) {
+        await connection.rollback();
+        return res.status(400).json({ message: 'Select a valid report category.' });
+      }
+      updates.type = req.body.type;
+    }
+    if ('ward' in req.body) {
+      if (req.body.ward && !SCC_WARDS.includes(req.body.ward)) {
+        await connection.rollback();
+        return res.status(400).json({ message: 'Select a valid SCC ward.' });
+      }
+      updates.ward = req.body.ward || null;
+    }
+    if ('description' in req.body) {
+      if (typeof req.body.description !== 'string' || req.body.description.trim().length < 8 || req.body.description.trim().length > 4000) {
+        await connection.rollback();
+        return res.status(400).json({ message: 'Report descriptions must be between 8 and 4,000 characters.' });
+      }
+      updates.description = req.body.description.trim();
+    }
+    if ('location_text' in req.body) {
+      if (req.body.location_text !== null && (typeof req.body.location_text !== 'string' || req.body.location_text.length > 500)) {
+        await connection.rollback();
+        return res.status(400).json({ message: 'Location details must be 500 characters or fewer.' });
+      }
+      updates.location_text = req.body.location_text?.trim() || null;
+    }
+    if ('latitude' in req.body || 'longitude' in req.body) {
+      const nextLatitude = 'latitude' in req.body ? req.body.latitude : report.latitude;
+      const nextLongitude = 'longitude' in req.body ? req.body.longitude : report.longitude;
+      if (nextLatitude === null && nextLongitude === null) {
+        updates.latitude = null;
+        updates.longitude = null;
+      } else {
+        const numericLatitude = Number(nextLatitude);
+        const numericLongitude = Number(nextLongitude);
+        if (nextLatitude === null || nextLongitude === null || !Number.isFinite(numericLatitude) || numericLatitude < -90 || numericLatitude > 90
+          || !Number.isFinite(numericLongitude) || numericLongitude < -180 || numericLongitude > 180) {
+          await connection.rollback();
+          return res.status(400).json({ message: 'Provide valid latitude and longitude coordinates, or clear both coordinates.' });
+        }
+        updates.latitude = numericLatitude;
+        updates.longitude = numericLongitude;
+      }
+    }
+    if ('location_not_shared' in req.body) {
+      if (typeof req.body.location_not_shared !== 'boolean') {
+        await connection.rollback();
+        return res.status(400).json({ message: 'Location-sharing preference must be true or false.' });
+      }
+      updates.location_not_shared = req.body.location_not_shared;
+    }
     if ('status' in req.body) {
       if (!REPORT_STATUSES.includes(req.body.status)) {
         await connection.rollback();
@@ -361,6 +518,37 @@ router.patch('/reports/:id', requireRoles('super_admin', 'scc_officer'), async (
   }
 });
 
+router.delete('/reports/:id', requireRoles('super_admin'), async (req, res, next) => {
+  let connection;
+  try {
+    connection = await db.getConnection();
+    await connection.beginTransaction();
+    const [rows] = await connection.execute(
+      'SELECT id, report_code FROM complaints WHERE id = ? AND deleted_at IS NULL FOR UPDATE',
+      [req.params.id],
+    );
+    if (rows.length === 0) {
+      await connection.rollback();
+      return res.status(404).json({ message: 'Report not found.' });
+    }
+    const report = rows[0];
+    const deletedAt = new Date();
+    await connection.execute('UPDATE complaints SET deleted_at = ?, updated_at = ? WHERE id = ?', [deletedAt, deletedAt, report.id]);
+    await connection.execute(
+      'INSERT INTO audit_log (actor_id, complaint_id, action, details, created_at) VALUES (?, ?, ?, ?, ?)',
+      [req.user.id, report.id, 'report.archived', JSON.stringify({ reportCode: report.report_code }), deletedAt],
+    );
+    await connection.commit();
+    publishReportEvent({ type: 'report.deleted', complaintId: report.id, reportCode: report.report_code });
+    res.json({ message: 'Report archived.' });
+  } catch (error) {
+    if (connection) await connection.rollback();
+    next(error);
+  } finally {
+    connection?.release();
+  }
+});
+
 router.patch('/reports/bulk/status', requireRoles('super_admin', 'scc_officer'), async (req, res, next) => {
   const { ids, status } = req.body || {};
   if (!Array.isArray(ids) || ids.length < 1 || ids.length > 100 || !REPORT_STATUSES.includes(status)) {
@@ -444,6 +632,92 @@ router.post('/staff', requireRoles('super_admin'), async (req, res, next) => {
     res.status(201).json({ id: result.insertId, name: name.trim(), email: email.trim().toLowerCase(), role, department: department || null });
   } catch (error) {
     if (error.code === 'ER_DUP_ENTRY') return res.status(409).json({ message: 'An account with this email already exists.' });
+    next(error);
+  }
+});
+
+router.patch('/staff/:id', requireRoles('super_admin'), async (req, res, next) => {
+  const allowed = new Set(['name', 'email', 'role', 'department', 'password']);
+  const supplied = Object.keys(req.body || {});
+  if (!supplied.length || supplied.some((key) => !allowed.has(key))) {
+    return res.status(400).json({ message: 'The request contains unsupported staff fields.' });
+  }
+  const updates = {};
+  if ('name' in req.body) {
+    if (typeof req.body.name !== 'string' || !req.body.name.trim() || req.body.name.trim().length > 120) {
+      return res.status(400).json({ message: 'Enter a staff name of 1–120 characters.' });
+    }
+    updates.name = req.body.name.trim();
+  }
+  if ('email' in req.body) {
+    if (typeof req.body.email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(req.body.email.trim())) {
+      return res.status(400).json({ message: 'Enter a valid staff email address.' });
+    }
+    updates.email = req.body.email.trim().toLowerCase();
+  }
+  if ('role' in req.body) {
+    if (!['scc_officer', 'viewer'].includes(req.body.role)) {
+      return res.status(400).json({ message: 'Select a valid staff role.' });
+    }
+    updates.role = req.body.role;
+  }
+  if ('department' in req.body) {
+    if (req.body.department && !SCC_DEPARTMENTS.includes(req.body.department)) {
+      return res.status(400).json({ message: 'Select a valid SCC department.' });
+    }
+    updates.department = req.body.department || null;
+  }
+  if ('password' in req.body) {
+    if (typeof req.body.password !== 'string' || req.body.password.length < 12 || req.body.password.length > 128) {
+      return res.status(400).json({ message: 'Staff passwords must be between 12 and 128 characters.' });
+    }
+  }
+
+  try {
+    if ('password' in req.body) updates.password_hash = await bcrypt.hash(req.body.password, 12);
+    const [existing] = await db.execute(
+      `SELECT id FROM users WHERE id = ? AND role IN ('scc_officer', 'viewer') AND deleted_at IS NULL`,
+      [req.params.id],
+    );
+    if (existing.length === 0) return res.status(404).json({ message: 'Editable staff account not found.' });
+    await db.execute(
+      `UPDATE users SET ${Object.keys(updates).map((field) => `\`${field}\` = ?`).join(', ')}
+       WHERE id = ? AND role IN ('scc_officer', 'viewer') AND deleted_at IS NULL`,
+      [...Object.values(updates), req.params.id],
+    );
+    await db.execute(
+      'INSERT INTO audit_log (actor_id, action, details, created_at) VALUES (?, ?, ?, NOW(3))',
+      [req.user.id, 'staff.updated', JSON.stringify({ userId: Number(req.params.id), fields: Object.keys(req.body) })],
+    );
+    const [rows] = await db.execute(
+      `SELECT id, name, email, role, department, created_at FROM users
+       WHERE id = ? AND deleted_at IS NULL`,
+      [req.params.id],
+    );
+    res.json(rows[0]);
+  } catch (error) {
+    if (error.code === 'ER_DUP_ENTRY') return res.status(409).json({ message: 'An account with this email already exists.' });
+    next(error);
+  }
+});
+
+router.delete('/staff/:id', requireRoles('super_admin'), async (req, res, next) => {
+  if (Number(req.params.id) === Number(req.user.id)) {
+    return res.status(400).json({ message: 'You cannot remove your own administrator account.' });
+  }
+  try {
+    const [result] = await db.execute(
+      `UPDATE users SET deleted_at = NOW(3)
+       WHERE id = ? AND role IN ('scc_officer', 'viewer') AND deleted_at IS NULL`,
+      [req.params.id],
+    );
+    if (result.affectedRows === 0) return res.status(404).json({ message: 'Editable staff account not found.' });
+    await db.execute(
+      'INSERT INTO audit_log (actor_id, action, details, created_at) VALUES (?, ?, ?, NOW(3))',
+      [req.user.id, 'staff.deleted', JSON.stringify({ userId: Number(req.params.id) })],
+    );
+    res.json({ message: 'Staff account deactivated.' });
+  } catch (error) {
     next(error);
   }
 });
