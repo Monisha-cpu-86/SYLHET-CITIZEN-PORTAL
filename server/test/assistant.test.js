@@ -69,8 +69,10 @@ test('OpenRouter discovers current free text models, cascades failures, and send
           ok: true,
           json: async () => ({
             data: [
-              { ...freeModel('newest:free', 3) },
-              { ...freeModel('older:free', 2) },
+              { ...freeModel('newest:free', 9) },
+              { ...freeModel('deepseek/current:free', 1) },
+              { ...freeModel('nvidia/nemotron-3-nano:free', 3) },
+              { ...freeModel('nvidia/nemotron-3-lightning:free', 2) },
               { ...freeModel('paid/model', 4), pricing: { prompt: '1', completion: '1' } },
             ],
           }),
@@ -78,7 +80,7 @@ test('OpenRouter discovers current free text models, cascades failures, and send
       }
       const request = JSON.parse(options.body);
       calls.push(request);
-      if (request.model === 'newest:free') return { ok: false, status: 503 };
+      if (request.model === 'deepseek/current:free') return { ok: false, status: 503 };
       return {
         ok: true,
         json: async () => ({ choices: [{ message: { content: 'There are two Roads reports.' } }] }),
@@ -102,32 +104,44 @@ test('OpenRouter discovers current free text models, cascades failures, and send
   const result = await client.generateReply('How many Roads reports?', context);
 
   assert.equal(result.reply, 'There are two Roads reports.');
-  assert.equal(result.model, 'older:free');
-  assert.deepEqual(calls.map((request) => request.model), ['newest:free', 'older:free']);
+  assert.equal(result.model, 'nvidia/nemotron-3-nano:free');
+  assert.deepEqual(calls.map((request) => request.model), [
+    'deepseek/current:free',
+    'nvidia/nemotron-3-nano:free',
+  ]);
   const modelContext = calls[0].messages[1].content;
   assert.match(modelContext, /"name":"Roads"/);
+  assert.match(modelContext, /To report an issue/);
   assert.doesNotMatch(modelContext, /PRIVATE-REPORT-ID|Private report description|Private citizen response|Staff-only note/);
 });
 
 test('OpenRouter reports when the free model cascade is exhausted', async () => {
+  const attemptedModels = [];
   const client = createOpenRouterClient({
     apiKey: 'test-key',
     modelsUrl: 'https://models.test',
     chatUrl: 'https://chat.test',
-    fetchImpl: async (url) => {
+    fetchImpl: async (url, options) => {
       if (url === 'https://models.test') {
         return {
           ok: true,
           json: async () => ({
-            data: [{
-              id: 'unavailable:free',
+            data: [
+              'deepseek/current:free',
+              'nvidia/nemotron-3-nano:free',
+              'nvidia/nemotron-3-lightning:free',
+              'newest/other:free',
+            ].map((id, created) => ({
+              id,
+              created,
               pricing: { prompt: '0', completion: '0' },
               architecture: { output_modalities: ['text'] },
               endpoints: ['/api/v1/chat/completions'],
-            }],
+            })),
           }),
         };
       }
+      attemptedModels.push(JSON.parse(options.body).model);
       return { ok: false, status: 503 };
     },
   });
@@ -135,5 +149,6 @@ test('OpenRouter reports when the free model cascade is exhausted', async () => 
   const result = await client.generateReply('How many reports?', emptyContext);
 
   assert.equal(result.reply, null);
-  assert.match(result.error, /unavailable:free: HTTP 503/);
+  assert.equal(attemptedModels.length, 4);
+  assert.match(result.error, /newest\/other:free: HTTP 503/);
 });

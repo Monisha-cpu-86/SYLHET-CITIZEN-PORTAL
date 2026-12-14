@@ -77,7 +77,7 @@ router.post('/chat', loadAuthenticatedUser, async (req, res, next) => {
     const generated = await openRouter.generateReply(message.trim(), context);
     const fallbackNotice = OPENROUTER_API_KEY
       ? 'I can’t reach an OpenRouter free model right now, so this answer uses a local live-data response.'
-      : 'OpenRouter is not configured, so this answer uses a local live-data response.';
+      : 'This API instance cannot see OPENROUTER_API_KEY. Check the Render web service environment and redeploy; this answer uses a local live-data response.';
     const reply = generated.reply || `${fallbackNotice}\n\n${localReply}`;
     res.json({
       assistant: 'Civic Pulse AI',

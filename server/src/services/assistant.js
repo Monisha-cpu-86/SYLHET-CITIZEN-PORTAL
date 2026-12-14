@@ -6,7 +6,7 @@ Help people understand and use the CivicPulse Sylhet app. Answer factual questio
 const OPENROUTER_MODELS_URL = 'https://openrouter.ai/api/v1/models';
 const OPENROUTER_CHAT_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const MODEL_CACHE_MS = 5 * 60 * 1000;
-const MAX_MODEL_ATTEMPTS = 3;
+const MAX_MODEL_ATTEMPTS = 4;
 const REQUEST_TIMEOUT_MS = 12_000;
 
 function isFreeTextModel(model) {
@@ -18,8 +18,30 @@ function isFreeTextModel(model) {
     && (!model.expiration_date || new Date(model.expiration_date).getTime() > Date.now());
 }
 
+function modelPriority(modelId) {
+  if (/deepseek/i.test(modelId)) return 0;
+  if (/nemotron-3/i.test(modelId)) return 1;
+  return 2;
+}
+
+function selectFreeModels(models) {
+  const newestFirst = models.filter(isFreeTextModel)
+    .sort((left, right) => Number(right.created || 0) - Number(left.created || 0));
+  const selected = [];
+  for (const priority of [0, 1]) {
+    const preferred = newestFirst.find((model) => modelPriority(model.id) === priority);
+    if (preferred) selected.push(preferred);
+  }
+  for (const model of newestFirst) {
+    if (selected.length >= MAX_MODEL_ATTEMPTS) break;
+    if (!selected.includes(model)) selected.push(model);
+  }
+  return selected.slice(0, MAX_MODEL_ATTEMPTS).map((model) => model.id);
+}
+
 function safeModelContext(context) {
   return {
+    verified_app_guidance: appGuidance.map(({ answer }) => answer),
     stats: context.stats,
     categories: context.categories.map(({ name, value }) => ({ name, value })),
     wards: context.wards.map(({ name, value }) => ({ name, value })),
@@ -51,9 +73,7 @@ export function createOpenRouterClient({
         if (!response.ok) throw new Error(`OpenRouter model list returned ${response.status}.`);
         const body = await response.json();
         if (!Array.isArray(body.data)) throw new Error('OpenRouter model list had an unexpected format.');
-        cachedModels = body.data.filter(isFreeTextModel)
-          .sort((left, right) => Number(right.created || 0) - Number(left.created || 0))
-          .map((model) => model.id);
+        cachedModels = selectFreeModels(body.data);
         cacheExpiresAt = Date.now() + cacheMs;
         return cachedModels;
       })().finally(() => {
