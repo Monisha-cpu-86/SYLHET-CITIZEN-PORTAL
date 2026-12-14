@@ -48,7 +48,12 @@ function mockAdminApi() {
     }
     if (url.startsWith('/api/admin/reports?')) return jsonResponse({ items: report ? [report] : [], total: report ? 1 : 0 });
     if (url === '/api/admin/audit-log?limit=12' || url === '/api/admin/duplicate-candidates') return jsonResponse([]);
-    if (url === '/api/admin/staff') return jsonResponse(staffMembers);
+    if (url === '/api/admin/staff' && options.method !== 'POST') return jsonResponse(staffMembers);
+    if (url === '/api/admin/staff' && options.method === 'POST') {
+      const newMember = { id: 10, ...JSON.parse(options.body) };
+      staffMembers = [...staffMembers, newMember];
+      return jsonResponse(newMember);
+    }
     if (url === '/api/admin/staff/9/reset-password' && options.method === 'POST') return jsonResponse({ message: 'Staff password reset.' });
     if (url.startsWith('/api/admin/staff/') && options.method === 'PATCH') {
       const staffId = Number(url.split('/').pop());
@@ -201,9 +206,12 @@ describe('admin report management', () => {
     render(<AdminDashboard user={{ name: 'SCC Admin', role: 'super_admin' }} onLogout={vi.fn()} />);
 
     await screen.findByText('SCC Officer');
+    const officerRow = screen.getByText('SCC Officer').closest('li');
+    expect(within(officerRow).getByText('officer@scc.local · Roads')).toBeInTheDocument();
     const superAdminRow = screen.getByText('SCC Super Admin').closest('li');
     expect(within(superAdminRow).getByRole('combobox', { name: 'Role for SCC Super Admin' })).toBeDisabled();
     expect(within(superAdminRow).getByRole('button', { name: 'Deactivate' })).toBeDisabled();
+    expect(within(officerRow).getByRole('button', { name: 'Deactivate' })).toHaveClass('button-danger');
 
     await user.selectOptions(screen.getByLabelText('Role for SCC Officer'), 'viewer');
     await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledWith('/api/admin/staff/9', expect.objectContaining({
@@ -226,6 +234,28 @@ describe('admin report management', () => {
 
     await user.click(within(screen.getByText('SCC Officer').closest('li')).getByRole('button', { name: 'Deactivate' }));
     expect(confirm).toHaveBeenCalledOnce();
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledWith('/api/admin/staff/9', expect.objectContaining({
+      method: 'DELETE',
+    })));
+    await waitFor(() => expect(screen.queryByText('SCC Officer')).not.toBeInTheDocument());
+
+    await user.type(screen.getByLabelText('Staff name'), 'New Field Officer');
+    await user.type(screen.getByLabelText('Staff email'), 'field.officer@scc.local');
+    await user.type(screen.getByLabelText('Temporary password'), 'TemporaryPass2026!');
+    await user.selectOptions(screen.getByLabelText('New staff role'), 'viewer');
+    await user.selectOptions(screen.getByLabelText('New staff department'), 'Water & drainage');
+    await user.click(screen.getByRole('button', { name: 'Create staff account' }));
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledWith('/api/admin/staff', expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'New Field Officer',
+        email: 'field.officer@scc.local',
+        password: 'TemporaryPass2026!',
+        role: 'viewer',
+        department: 'Water & drainage',
+      }),
+    })));
+    expect(await screen.findByText('field.officer@scc.local · Water & drainage')).toBeInTheDocument();
     confirm.mockRestore();
   });
 });

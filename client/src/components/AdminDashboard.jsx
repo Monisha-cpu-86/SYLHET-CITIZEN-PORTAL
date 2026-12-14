@@ -415,7 +415,7 @@ export default function AdminDashboard({ user, onLogout }) {
             <div className="admin-section-heading"><div><span className="eyebrow">ACCESS CONTROL</span><h2>SCC staff</h2></div></div>
             <ul className="staff-list">{staff.map((member) => (
               <li key={member.id}>
-                <span className="staff-identity"><b>{member.name}</b><small>{member.email}</small></span>
+                <span className="staff-identity"><b>{member.name}</b><small>{member.email} · {member.department || "All departments"}</small></span>
                 <span className="staff-role">{member.role.replaceAll("_", " ")}</span>
                 <select
                   aria-label={`Role for ${member.name}`}
@@ -446,7 +446,7 @@ export default function AdminDashboard({ user, onLogout }) {
                   }}
                 >Reset password</button>
                 <button
-                  className="button button-quiet"
+                  className="button button-danger staff-deactivate-button"
                   type="button"
                   disabled={busy || member.role === "super_admin"}
                   onClick={() => deleteStaff(member)}
