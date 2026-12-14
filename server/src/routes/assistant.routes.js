@@ -7,6 +7,13 @@ import { buildAssistantReply, createOpenRouterClient } from '../services/assista
 const router = Router();
 const openRouter = createOpenRouterClient({ apiKey: OPENROUTER_API_KEY });
 
+async function writeTextAsWords(text, writeToken) {
+  for (const word of text.match(/\S+\s*/gu) || []) {
+    writeToken(word);
+    await new Promise((resolve) => setTimeout(resolve, 12));
+  }
+}
+
 router.post('/chat', loadAuthenticatedUser, async (req, res, next) => {
   const { message } = req.body || {};
   if (typeof message !== 'string' || !message.trim() || message.trim().length > 500) {
@@ -74,18 +81,43 @@ router.post('/chat', loadAuthenticatedUser, async (req, res, next) => {
       reports,
     };
     const localReply = buildAssistantReply(message, context);
-    const generated = await openRouter.generateReply(message.trim(), context);
-    const fallbackNotice = OPENROUTER_API_KEY
-      ? 'I can’t reach an OpenRouter free model right now, so this answer uses a local live-data response.'
-      : 'This API instance cannot see OPENROUTER_API_KEY. Check the Render web service environment and redeploy; this answer uses a local live-data response.';
-    const reply = generated.reply || `${fallbackNotice}\n\n${localReply}`;
-    res.json({
-      assistant: 'Civic Pulse AI',
-      reply,
-      ...(generated.model ? { model: generated.model } : {}),
-      ...(generated.error ? { fallback: true } : {}),
+    res.status(200).set({
+      'Content-Type': 'application/x-ndjson; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
     });
+    res.flushHeaders();
+    const writeFrame = (frame) => {
+      if (!res.destroyed) res.write(`${JSON.stringify(frame)}\n`);
+    };
+    const generated = await openRouter.streamReply(
+      message.trim(),
+      context,
+      (token) => writeFrame({ token }),
+      () => writeFrame({ reset: true }),
+    );
+    const fallback = !generated.model;
+    if (fallback) {
+      const notice = OPENROUTER_API_KEY
+        ? 'I couldn’t reach an OpenRouter model this time, so I checked the live data directly.'
+        : 'I can’t connect to the AI models from this server right now, so I checked the live data directly.';
+      await writeTextAsWords(`${notice}\n\n${localReply}`, (token) => writeFrame({ token }));
+    }
+    writeFrame({
+      done: true,
+      ...(generated.model ? { model: generated.model } : {}),
+      ...(fallback ? { fallback: true } : {}),
+    });
+    res.end();
   } catch (error) {
+    if (res.headersSent) {
+      if (!res.destroyed) {
+        res.write(`${JSON.stringify({ error: 'The response stream ended unexpectedly. Please try again.' })}\n`);
+        res.end();
+      }
+      return;
+    }
     next(error);
   }
 });

@@ -414,9 +414,22 @@ test('API integration: login, report visibility, ownership, and public status re
       },
       ...(body ? { body: isFormData ? body : JSON.stringify(body) } : {}),
     });
+    const contentType = response.headers.get('content-type') || '';
+    let responseBody = null;
+    if (contentType.includes('application/json')) {
+      responseBody = await response.json();
+    } else if (contentType.includes('application/x-ndjson')) {
+      const frames = (await response.text()).trim().split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
+      responseBody = {
+        assistant: 'Civic Pulse AI',
+        reply: frames.filter((frame) => typeof frame.token === 'string').map((frame) => frame.token).join(''),
+        model: frames.find((frame) => frame.model)?.model,
+        fallback: frames.some((frame) => frame.fallback),
+      };
+    }
     return {
       response,
-      body: response.headers.get('content-type')?.includes('application/json') ? await response.json() : null,
+      body: responseBody,
       cookie: response.headers.get('set-cookie')?.split(';')[0] || cookie,
       setCookie: response.headers.get('set-cookie') || '',
     };
@@ -594,6 +607,7 @@ test('API integration: login, report visibility, ownership, and public status re
     body: { message: 'How many reports do I have?' },
   });
   assert.equal(citizenAssistant.response.status, 200);
+  assert.match(citizenAssistant.response.headers.get('content-type'), /application\/x-ndjson/);
   assert.match(citizenAssistant.body.reply, /currently shows 2 your reports/);
   const staffAssistant = await request('/api/assistant/chat', {
     cookie: adminLogin.cookie,

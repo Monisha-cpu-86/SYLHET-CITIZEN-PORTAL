@@ -16,9 +16,22 @@ export default function AssistantWidget() {
     event.preventDefault();
     const text = question.trim();
     if (!text || busy) return;
-    setMessages((current) => [...current, { role: "user", text }]);
+    setMessages((current) => [...current, { role: "user", text }, { role: "assistant", text: "" }]);
     setQuestion("");
     setBusy(true);
+
+    function updateLastAssistant(update) {
+      setMessages((current) => {
+        const lastIndex = current.length - 1;
+        const last = current[lastIndex];
+        if (last?.role !== "assistant") return current;
+        return [
+          ...current.slice(0, lastIndex),
+          { ...last, text: update(last.text) },
+        ];
+      });
+    }
+
     try {
       const response = await fetch("/api/assistant/chat", {
         method: "POST",
@@ -26,11 +39,40 @@ export default function AssistantWidget() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: text }),
       });
-      const body = await response.json();
-      if (!response.ok) throw new Error(body.message || `Request failed (${response.status}).`);
-      setMessages((current) => [...current, { role: "assistant", text: body.reply }]);
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.message || `Request failed (${response.status}).`);
+      }
+      if (response.headers.get("content-type")?.includes("application/json")) {
+        const body = await response.json();
+        if (typeof body.reply !== "string") throw new Error("The server returned an invalid assistant response.");
+        updateLastAssistant(() => body.reply);
+        return;
+      }
+      const reader = response.body?.getReader();
+      if (!reader) throw new Error("The server did not start a response stream.");
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      function processFrame(line) {
+        if (!line.trim()) return;
+        const frame = JSON.parse(line);
+        if (frame.reset) updateLastAssistant(() => "");
+        if (typeof frame.token === "string") updateLastAssistant((current) => current + frame.token);
+        if (frame.error) throw new Error(frame.error);
+      }
+
+      while (true) {
+        const { done, value } = await reader.read();
+        buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() || "";
+        lines.forEach(processFrame);
+        if (done) break;
+      }
+      if (buffer.trim()) processFrame(buffer);
     } catch (error) {
-      setMessages((current) => [...current, { role: "assistant", text: `I couldn’t answer that just now: ${error.message}` }]);
+      updateLastAssistant((current) => `${current}${current ? "\n\n" : ""}I couldn’t finish that response: ${error.message}`);
     } finally {
       setBusy(false);
     }
@@ -48,7 +90,7 @@ export default function AssistantWidget() {
             {messages.map((entry, index) => (
               <p className={`assistant-message assistant-${entry.role}`} key={`${entry.role}-${index}`}>{entry.text}</p>
             ))}
-            {busy && <p className="assistant-message assistant-assistant" role="status">Checking the live database…</p>}
+            {busy && <p className="assistant-message assistant-assistant" role="status">Thinking through your question…</p>}
           </div>
           <form className="assistant-form" onSubmit={sendQuestion}>
             <label className="sr-only" htmlFor="civic-assistant-question">Ask Civic Pulse AI</label>

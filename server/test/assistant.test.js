@@ -14,6 +14,22 @@ const emptyContext = {
   reports: [],
 };
 
+function streamingResponse(tokens, { complete = true } = {}) {
+  const encoder = new TextEncoder();
+  const frames = tokens.map((token) => `data: ${JSON.stringify({
+    choices: [{ delta: { content: token } }],
+  })}\n\n`).join('') + (complete ? 'data: [DONE]\n\n' : '');
+  const bytes = encoder.encode(frames);
+  const midpoint = Math.floor(bytes.length / 2);
+  return new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(bytes.slice(0, midpoint));
+      controller.enqueue(bytes.slice(midpoint));
+      controller.close();
+    },
+  }), { headers: { 'Content-Type': 'text/event-stream' } });
+}
+
 test('Civic Pulse AI identity and verified app guidance are available without database assumptions', () => {
   assert.match(CIVIC_PULSE_AI_SYSTEM_PROMPT, /Monishar Kar Tithi and her engineering team/);
   assert.match(CIVIC_PULSE_AI_SYSTEM_PROMPT, /Never invent report details/);
@@ -80,11 +96,9 @@ test('OpenRouter discovers current free text models, cascades failures, and send
       }
       const request = JSON.parse(options.body);
       calls.push(request);
+      assert.equal(request.stream, true);
       if (request.model === 'deepseek/current:free') return { ok: false, status: 503 };
-      return {
-        ok: true,
-        json: async () => ({ choices: [{ message: { content: 'There are two Roads reports.' } }] }),
-      };
+      return streamingResponse(['There are ', 'two Roads reports.']);
     },
   });
   const context = {
@@ -100,10 +114,15 @@ test('OpenRouter discovers current free text models, cascades failures, and send
       internal_notes: 'Staff-only note',
     }],
   };
+  const streamedTokens = [];
 
-  const result = await client.generateReply('How many Roads reports?', context);
+  const result = await client.streamReply(
+    'How many Roads reports?',
+    context,
+    (token) => streamedTokens.push(token),
+  );
 
-  assert.equal(result.reply, 'There are two Roads reports.');
+  assert.equal(streamedTokens.join(''), 'There are two Roads reports.');
   assert.equal(result.model, 'nvidia/nemotron-3-nano:free');
   assert.deepEqual(calls.map((request) => request.model), [
     'deepseek/current:free',
@@ -146,9 +165,54 @@ test('OpenRouter reports when the free model cascade is exhausted', async () => 
     },
   });
 
-  const result = await client.generateReply('How many reports?', emptyContext);
+  const result = await client.streamReply('How many reports?', emptyContext, () => {});
 
-  assert.equal(result.reply, null);
+  assert.equal(result.model, null);
   assert.equal(attemptedModels.length, 4);
   assert.match(result.error, /newest\/other:free: HTTP 503/);
+});
+
+test('OpenRouter resets a partial stream before trying the next free model', async () => {
+  let chatAttempt = 0;
+  const client = createOpenRouterClient({
+    apiKey: 'test-key',
+    modelsUrl: 'https://models.test',
+    chatUrl: 'https://chat.test',
+    fetchImpl: async (url) => {
+      if (url === 'https://models.test') {
+        return {
+          ok: true,
+          json: async () => ({
+            data: [
+              'deepseek/current:free',
+              'nvidia/nemotron-3-nano:free',
+            ].map((id, created) => ({
+              id,
+              created,
+              pricing: { prompt: '0', completion: '0' },
+              architecture: { output_modalities: ['text'] },
+              endpoints: ['/api/v1/chat/completions'],
+            })),
+          }),
+        };
+      }
+      chatAttempt += 1;
+      return chatAttempt === 1
+        ? streamingResponse(['An incomplete answer'], { complete: false })
+        : streamingResponse(['Here is the complete answer.']);
+    },
+  });
+  let reply = '';
+  let resetCount = 0;
+
+  const result = await client.streamReply(
+    'What is the current report status?',
+    emptyContext,
+    (token) => { reply += token; },
+    () => { reply = ''; resetCount += 1; },
+  );
+
+  assert.equal(result.model, 'nvidia/nemotron-3-nano:free');
+  assert.equal(reply, 'Here is the complete answer.');
+  assert.equal(resetCount, 1);
 });
